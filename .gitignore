@@ -1,0 +1,4 @@
+node_modules/
+# Project files live here (GOD's decision). Never run `git clean -fdx` in this repo: it deletes ignored files.
+data/
+*.tmp
