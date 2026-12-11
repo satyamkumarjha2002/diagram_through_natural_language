@@ -41,13 +41,36 @@ const addNode = (diagram: string, version: number, label: string) => ({
 test("create: the id comes from the name, is unique, and is never a Windows device name", async (t) => {
   const { dir, store } = await fresh(t);
   const ids: string[] = [];
-  for (const name of ["Purchase Order", "Purchase Order", "CON", "खरीद", "Ünïcödé Flow"]) ids.push(ok(await store.create(name, "test")).id);
-  assert.deepEqual(ids, ["purchase-order", "purchase-order-2", "con-2", "project", "unicode-flow"]);
+  // Two names without Latin letters are two projects, though both ids start from "project".
+  for (const name of ["Purchase Order", "CON", "खरीद", "बिक्री", "Ünïcödé Flow"]) ids.push(ok(await store.create(name, "test")).id);
+  assert.deepEqual(ids, ["purchase-order", "con-2", "project", "project-2", "unicode-flow"]);
   assert.deepEqual((await readdir(dir)).sort(), ids.map((id) => `${id}.json`).sort());
   assert.deepEqual((await store.list()).map((x) => x.id).sort(), [...ids].sort());
   assert.equal(failure(await store.create("", "test")).code, "INVALID");
   assert.equal(failure(await store.get("../etc")).code, "NOT_FOUND");
   assert.equal(failure(await store.get("nul")).code, "NOT_FOUND");
+});
+
+test("create: one project per name; a name that differs only in case or punctuation is the same name", async (t) => {
+  const { dir, store } = await fresh(t);
+  const first = ok(await store.create("Constra AI", "test"));
+  for (const again of ["Constra AI", "constra_ai", "  CONSTRA-ai ", "Constra  AI!"]) {
+    const r = failure(await store.create(again, "test"));
+    assert.deepEqual([r.code, r.existing], ["IN_USE", first.id], again);
+    assert.match(r.message, /a project named "Constra AI" already exists \(id constra-ai\)/);
+  }
+  assert.deepEqual(await readdir(dir), ["constra-ai.json"], "nothing was created");
+  assert.equal(ok(await store.create("Constra AI v2", "test")).id, "constra-ai-v2", "another name is another project");
+
+  // After a rename the new name is taken and the old one is free; the renamed project keeps its id.
+  ok(await store.edit(first.id, { ops: [{ op: "update_project", name: "Aisha" }] }, "test"));
+  assert.equal(failure(await store.create("aisha", "test")).existing, "constra-ai");
+  assert.equal(ok(await store.create("Constra AI", "test")).id, "constra-ai-2");
+
+  // A file removed while the app runs frees its name and its id: the files decide, not what memory still holds.
+  await rm(fileOf(dir, "constra-ai-2"));
+  assert.equal(ok(await store.create("Constra AI", "test")).id, "constra-ai-2");
+  assert.equal((await current(store, "constra-ai-2")).project.seq, 1, "a new project, not the removed one's history");
 });
 
 test("an edit is written to the file before memory changes; the file equals memory", async (t) => {

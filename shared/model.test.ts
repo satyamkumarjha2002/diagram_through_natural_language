@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { checkProject, outline, parseProject, paths, search, serialize, usedIn } from "./model.ts";
+import { checkProject, fingerprint, fullId, locate, outline, parseFullId, parseProject, paths, reviewState, search, serialize, usedIn } from "./model.ts";
 import type { Check, Id, Node, Outline, ProjectFile } from "./model.ts";
 
 /** A small valid project using every kind of field: link, refs, group, sizes, lists, meta. */
@@ -38,6 +38,16 @@ test("the sample project is valid", () => {
   valid(checkProject(sample()));
 });
 
+test("a page's type is optional: a file without it saves back unchanged, one with it keeps it", () => {
+  const typed = sample();
+  typed.diagrams[0].type = "flow";
+  typed.diagrams[1].type = "map";
+  const text = serialize(valid(checkProject(typed)));
+  assert.ok(text.includes('"type": "flow"') && text.includes('"type": "map"'));
+  assert.equal(serialize(valid(parseProject(text))), text);
+  assert.ok(!serialize(valid(checkProject(sample()))).includes('"type"'), "older files gain no field");
+});
+
 test("a saved file loads and saves back byte for byte, whatever key order it was built in", () => {
   const text = serialize(valid(checkProject(sample())));
   assert.equal(serialize(valid(parseProject(text))), text);
@@ -50,6 +60,7 @@ test("a saved file loads and saves back byte for byte, whatever key order it was
 const broken: [string, (p: ProjectFile) => void, RegExp][] = [
   ["unknown field (a typo)", (p) => Object.assign(p.diagrams[0].nodes[0], { lable: "x" }), /Unrecognized key.*lable/],
   ["file from a newer version", (p) => Object.assign(p, { format: 2 }), /newer version/],
+  ["unknown page type", (p) => Object.assign(p.diagrams[0], { type: "tree" }), /diagrams\[0\]\.type/],
   ["malformed id", (p) => (p.diagrams[0].nodes[0].id = "node2"), /expected an id like n12/],
   ["label too long", (p) => (p.diagrams[0].nodes[0].label = "x".repeat(201)), /nodes\[0\]\.label/],
   ["duplicate id", (p) => (p.diagrams[1].nodes[0].id = "n2"), /duplicate id n2/],
@@ -68,6 +79,12 @@ const broken: [string, (p: ProjectFile) => void, RegExp][] = [
   ["ref to nothing", (p) => (p.diagrams[0].nodes[1].refs = ["n99"]), /ref n99 does not exist/],
   ["size on a non-group", (p) => (p.diagrams[0].nodes[0].w = 10), /only groups have w and h/],
   ["group without size", (p) => delete p.diagrams[0].nodes[2].w, /a group needs w and h/],
+  ["boundary without of", (p) => p.diagrams[1].nodes.push({ id: "n12", kind: "boundary", label: "Validate budget", x: 0, y: 0 }), /a boundary block needs of/],
+  ["boundary of a block on its own page", (p) => p.diagrams[1].nodes.push({ id: "n12", kind: "boundary", label: "Checks", x: 0, y: 0, of: "n9" }), /of n9 is not a block on another page/],
+  ["boundary of a group", (p) => p.diagrams[1].nodes.push({ id: "n12", kind: "boundary", label: "Approval", x: 0, y: 0, of: "n5" }), /must be an ordinary block, not a group/],
+  ["of on an ordinary block", (p) => (p.diagrams[1].nodes[0].of = "n3"), /only a boundary block has of/],
+  ["evidence without a file", (p) => (p.diagrams[0].nodes[1].evidence = [{ lines: [1, 2] } as never]), /evidence\[0\]\.file/],
+  ["a source that is not a path", (p) => Object.assign(p, { source: { revision: "abc1234" } }), /source\.root/],
 ];
 for (const [name, breakIt, message] of broken)
   test(`rejects: ${name}`, () => {
@@ -128,6 +145,23 @@ test("paths are the shortest block paths from the root; usedIn lists every paren
   assert.equal(paths(graph({ d1: [], d2: [] })).has("d2"), false);
 });
 
+test("an ID names one item of one project and reads back; locate finds the diagram, block or arrow", () => {
+  const p = sample();
+  assert.equal(fullId("procurement", "e8"), "procurement/e8");
+  assert.deepEqual(parseFullId(" procurement/e8\n"), { project: "procurement", id: "e8" }, "as pasted, with space around it");
+  for (const bad of ["e8", "procurement/", "procurement/x8", "Procurement/e8", "procurement/e08", "a/b/e8", "procurement e8", ""])
+    assert.equal(parseFullId(bad), undefined, bad);
+  const at = (id: Id) => {
+    const f = locate(p, id);
+    return f && [f.diagram.id, f.node?.label, f.edge?.label];
+  };
+  assert.deepEqual(at("d4"), ["d4", undefined, undefined]);
+  assert.deepEqual(at("n6"), ["d1", "Approved?", undefined]);
+  assert.deepEqual(at("n9"), ["d4", "Checks the remaining budget", undefined]);
+  assert.deepEqual(at("e8"), ["d1", undefined, "within budget"]);
+  assert.equal(at("n99"), undefined);
+});
+
 test("search: every word must match, ignoring case; title and label matches come first", () => {
   const ids = (q: string) => search(sample(), q).hits.map((h) => h.id);
   assert.deepEqual(ids("budget"), ["n3", "d4", "n9"]);
@@ -139,4 +173,30 @@ test("search: every word must match, ignoring case; title and label matches come
   assert.equal(capped.hits.length, 2);
   assert.equal(capped.more, true);
   assert.deepEqual(search(sample(), "approval").hits[0], { id: "n5", kind: "group", label: "Approval", diagram: "d1" });
+});
+
+test("a boundary block, evidence, unknowns, a source and a review round-trip byte for byte", () => {
+  const p = sample();
+  p.source = { root: "C:/repo", revision: "3cfa381" };
+  p.diagrams[1].nodes.push({ id: "n12", kind: "boundary", label: "Validate budget", x: 0, y: 0, of: "n3" });
+  p.diagrams[0].nodes[1].evidence = [{ file: "budget.py", lines: [10, 24], symbol: "validate" }];
+  p.diagrams[0].edges[1].unknown = "Who sets the budget is not in this repo";
+  p.diagrams[1].review = { fingerprint: fingerprint(p.diagrams[1]), walkthrough: "A note on the budget check.", unsure: [{ item: "n9", note: "not sure" }] };
+  const text = serialize(valid(checkProject(p)));
+  assert.equal(serialize(valid(parseProject(text))), text);
+});
+
+test("a page's fingerprint follows what it says, not where things stand; a review is current only while they match", () => {
+  const d = sample().diagrams[0];
+  const was = fingerprint(d);
+  assert.match(was, /^[0-9a-f]{16}$/);
+  d.nodes[1].x += 300; // moved by hand
+  d.version = 9;
+  assert.equal(fingerprint(d), was, "positions and versions are not what a page says");
+  assert.equal(reviewState(d), "draft");
+  d.review = { fingerprint: was, walkthrough: "Read back." };
+  assert.equal(reviewState(d), "checked");
+  d.edges[1].label = "over budget";
+  assert.notEqual(fingerprint(d), was);
+  assert.equal(reviewState(d), "changed");
 });

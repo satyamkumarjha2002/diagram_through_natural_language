@@ -8,7 +8,11 @@ if (typeof document !== "undefined") z.config({ jitless: true });
 
 export type Id = string; // "d3" | "n12" | "e7": server-assigned, unique in the project, never reused
 
-export const KINDS = ["start", "end", "process", "decision", "note", "group"] as const;
+// boundary: on a page that opens a block, one of that block's neighbours on the page above, so the reader sees where
+// the inside connects to the outside. Its label always repeats the neighbour's (`of`).
+export const KINDS = ["start", "end", "process", "decision", "note", "group", "boundary"] as const;
+/** The kinds a person adds from the page; boundary blocks follow from the page above. */
+export const PLACEABLE = KINDS.filter((k) => k !== "boundary");
 
 // Field schemas, shared with the edit ops so an op accepts exactly what a file may hold.
 export const label = z.string().min(1).max(200);
@@ -18,11 +22,40 @@ export const metaKey = z.string().min(1).max(100).refine((k) => k !== "__proto__
 export const coord = z.number().int();
 export const size = z.number().int().positive();
 export const direction = z.enum(["LR", "TB"]);
+// What a page's arrows mean. flow: steps in order (an arrow reads "then"). map: parts and their relationships (an
+// arrow names what its source does to its target). Absent in older files: the arrows are then described neutrally.
+export const reading = z.enum(["flow", "map"]);
 export const kind = z.enum(KINDS);
 const id = (prefixes: string, example: string) =>
   z.string().regex(new RegExp(`^[${prefixes}][1-9][0-9]*$`), `expected an id like ${example}`);
 const diagramId = id("d", "d3");
 const nodeId = id("n", "n12");
+const line = z.number().int().positive();
+
+/**
+ * Where a claim can be checked: a file under the project's source folder, optionally a line range and a name that
+ * must appear in it. The server reads the file (at the recorded revision when there is one) and refuses a citation
+ * that does not hold.
+ */
+export const evidence = z.strictObject({
+  file: z.string().min(1).max(300),
+  lines: z.tuple([line, line]).optional(),
+  symbol: z.string().min(1).max(200).optional(),
+});
+export type Evidence = z.infer<typeof evidence>;
+export const evidenceList = z.array(evidence).min(1).max(10);
+/** The code a design or an existing system is drawn from. Absent: a new design, drawn from the conversation. */
+export const source = z.strictObject({ root: z.string().min(1).max(500), revision: z.string().min(4).max(64).optional() });
+export type Source = z.infer<typeof source>;
+const unsure = z.strictObject({ item: id("ne", "n12 or e7").optional(), note: item });
+/** What the author confirmed after reading its own page back: kept for as long as the page says the same thing. */
+const ReviewSchema = z.strictObject({
+  fingerprint: z.string().min(1).max(40),
+  walkthrough: z.string().min(1).max(4000),
+  revision: z.string().max(64).optional(),
+  unsure: z.array(unsure).max(50).optional(),
+});
+export type Review = z.infer<typeof ReviewSchema>;
 
 const NodeSchema = z.strictObject({
   id: nodeId,
@@ -40,25 +73,39 @@ const NodeSchema = z.strictObject({
   inputs: z.array(item).optional(),
   outputs: z.array(item).optional(),
   meta: z.record(metaKey, item).optional(),
+  evidence: evidenceList.optional(),
+  unknown: item.optional(), // what the source or the conversation does not show about it
+  of: nodeId.optional(), // boundary only: the block on the page above that it stands for
 });
 
-const EdgeSchema = z.strictObject({ id: id("e", "e7"), from: nodeId, to: nodeId, label: label.optional() });
+const EdgeSchema = z.strictObject({
+  id: id("e", "e7"),
+  from: nodeId,
+  to: nodeId,
+  label: label.optional(),
+  evidence: evidenceList.optional(),
+  unknown: item.optional(),
+});
 
 const DiagramSchema = z.strictObject({
   id: diagramId,
   title: label,
   description: text.optional(),
+  type: reading.optional(),
+  reference: z.literal(true).optional(), // a deliberately dense page: the size limit does not apply
   direction,
   layout: z.enum(["auto", "manual"]), // manual once anything was placed by hand
   version: z.number().int().nonnegative(), // seq of this diagram's last change
   nodes: z.array(NodeSchema),
   edges: z.array(EdgeSchema),
+  review: ReviewSchema.optional(),
 });
 
 const ProjectSchema = z.strictObject({
   format: z.literal(1),
   name: label,
   description: text.optional(),
+  source: source.optional(),
   root: diagramId,
   seq: z.number().int().nonnegative(), // last committed change; only goes up
   nextId: z.number().int().positive(), // one counter for d/n/e; never goes down
@@ -135,6 +182,12 @@ export function checkInvariants(p: ProjectFile): string[] {
         if (n.link === d.id) out.push(`${at}: a block cannot link to its own diagram`);
         else if (!diagrams.has(n.link)) out.push(`${at}: link ${n.link} does not exist`);
       }
+      if (n.kind === "boundary") {
+        if (n.of === undefined) out.push(`${at}: a boundary block needs of: the block on the page above that it stands for`);
+        else if (!nodes.has(n.of) || nodes.get(n.of)!.diagram === d.id) out.push(`${at}: of ${n.of} is not a block on another page`);
+        else if (nodes.get(n.of)!.kind === "boundary" || nodes.get(n.of)!.kind === "group") out.push(`${at}: of ${n.of} must be an ordinary block, not a ${nodes.get(n.of)!.kind}`);
+        if (n.group !== undefined) out.push(`${at}: a boundary block stands outside every group`);
+      } else if (n.of !== undefined) out.push(`${at}: only a boundary block has of`);
       if (n.group !== undefined) {
         const g = nodes.get(n.group);
         if (n.kind === "group") out.push(`${at}: groups cannot be nested`);
@@ -213,6 +266,7 @@ const SIZE = {
   start: { w: 140, chars: 16, maxLines: 2, minH: 40, padY: 10 },
   end: { w: 140, chars: 16, maxLines: 2, minH: 40, padY: 10 },
   note: { w: 200, chars: 26, maxLines: 6, minH: 48, padY: 10 },
+  boundary: { w: 160, chars: 20, maxLines: 2, minH: 40, padY: 10 },
 };
 export const LINE_HEIGHT = 18;
 
@@ -257,6 +311,7 @@ export function search(p: ProjectFile, query: string, limit = 50): { hits: Hit[]
   for (const d of p.diagrams) {
     consider({ id: d.id, kind: "diagram", label: d.title }, [d.description]);
     for (const n of d.nodes) {
+      if (n.kind === "boundary") continue; // it repeats a block of the page above, which is found there
       const rest = [n.description, ...(n.rules ?? []), ...(n.inputs ?? []), ...(n.outputs ?? []), ...Object.entries(n.meta ?? {}).flat()];
       consider({ id: n.id, kind: n.kind, label: n.label, diagram: d.id }, rest);
     }
@@ -271,6 +326,28 @@ export function viewHash(project: string, p: ProjectFile, diagram: Id, ways = pa
   return `#/${project}${blocks ? blocks.map((b) => `/${b}`).join("") : `/~${diagram}`}`;
 }
 
+/**
+ * The ID a person copies from the page and pastes to an assistant: the project's id, a slash, and the item's id
+ * ("constra-ai/e45"). Both halves are assigned once and never change, so it survives a rename of the item or the project.
+ */
+export const fullId = (project: string, id: Id) => `${project}/${id}`;
+
+export function parseFullId(text: string): { project: string; id: Id } | undefined {
+  const m = /^([a-z0-9][a-z0-9-]{0,39})\/([dne][1-9][0-9]*)$/.exec(text.trim());
+  return m ? { project: m[1], id: m[2] } : undefined;
+}
+
+/** Where an id lives: the diagram itself, or the block or arrow with the diagram that holds it. */
+export function locate(p: ProjectFile, id: Id): { diagram: Diagram; node?: Node; edge?: Edge } | undefined {
+  for (const diagram of p.diagrams) {
+    if (diagram.id === id) return { diagram };
+    const node = diagram.nodes.find((n) => n.id === id);
+    if (node) return { diagram, node };
+    const edge = diagram.edges.find((e) => e.id === id);
+    if (edge) return { diagram, edge };
+  }
+}
+
 /** Diagrams the root no longer reaches, or new ones it never reached: they need a block to link them, or removal. */
 export function newlyDetached(before: ProjectFile, after: ProjectFile): Id[] {
   const was = paths(before);
@@ -278,3 +355,28 @@ export function newlyDetached(before: ProjectFile, after: ProjectFile): Id[] {
   const old = new Set(before.diagrams.map((d) => d.id));
   return after.diagrams.filter((d) => !now.has(d.id) && (was.has(d.id) || !old.has(d.id))).map((d) => d.id);
 }
+
+/**
+ * What a page says, as a short hash: everything a reader is told, and nothing about where things stand. Moving a
+ * block or opening it keeps it; changing a word, an arrow or a citation changes it. A review holds the fingerprint it
+ * confirmed.
+ */
+export function fingerprint(d: Diagram): string {
+  const said = {
+    title: d.title, description: d.description, type: d.type, reference: d.reference,
+    nodes: d.nodes.map(({ x, y, w, h, link, ...n }) => n), // a link is a way in, not a claim: opening a block keeps its page checked
+    edges: d.edges,
+  };
+  const json = JSON.stringify(said);
+  // Two 32-bit FNV-1a passes with different seeds: no crypto needed, the page runs it too.
+  const pass = (seed: number) => {
+    let h = seed >>> 0;
+    for (let i = 0; i < json.length; i++) h = Math.imul(h ^ json.charCodeAt(i), 0x01000193) >>> 0;
+    return h.toString(16).padStart(8, "0");
+  };
+  return pass(0x811c9dc5) + pass(0x01234567);
+}
+
+/** checked: the author read this page back and confirmed it as it is now. changed: confirmed once, changed since. draft: never confirmed. */
+export type ReviewState = "checked" | "changed" | "draft";
+export const reviewState = (d: Diagram): ReviewState => (!d.review ? "draft" : d.review.fingerprint === fingerprint(d) ? "checked" : "changed");

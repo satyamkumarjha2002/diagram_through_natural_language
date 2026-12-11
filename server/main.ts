@@ -9,6 +9,7 @@ import { createMcpHandler } from "@modelcontextprotocol/server";
 import { build } from "esbuild";
 import { z } from "zod";
 import { direction, issues } from "../shared/model.ts";
+import { routes } from "./layout.ts";
 import { mcpServer } from "./mcp.ts";
 import { fail } from "./ops.ts";
 import type { Fail } from "./ops.ts";
@@ -20,7 +21,7 @@ const SECURITY = { "content-security-policy": "default-src 'self'; frame-ancesto
 const USER = "user"; // the change log's name for edits made through the REST API (the UI)
 const CreateBody = z.strictObject({ name: z.string(), direction: direction.optional() });
 const UndoBody = z.strictObject({ seq: z.number().int().positive(), redo: z.boolean().optional() });
-const PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Diagram workspace</title><link rel="stylesheet" href="/app.css"></head><body><div id="root"></div><script type="module" src="/app.js"></script></body></html>`;
+const PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Diagram workspace</title><link rel="stylesheet" href="/app.css"></head><body><div id="root"></div><script type="module" src="/app.js"></script></body></html>`;
 const ASSET_TYPES: Record<string, string> = { "/app.js": "text/javascript; charset=utf-8", "/app.css": "text/css; charset=utf-8" };
 
 /** The page's code, bundled in memory (plan §5.1): no build step, nothing written, and no URL maps to a file path. */
@@ -41,12 +42,15 @@ export async function start({ port = 4800, dir = join(import.meta.dirname, "..",
   const listeners = new Set<ServerResponse>();
   const ui = await bundle();
   if (typeof ui === "string") console.error(`The page could not be built; MCP and the API still work.\n${ui}`);
-  const store = await openStore(dir, (project, change) => {
-    const event = `data: ${JSON.stringify({ project, ...change })}\n\n`;
-    for (const res of listeners) res.write(event);
-  });
+  /** One event to every open page; answers how many pages are listening. */
+  const tell = (event: object) => {
+    const line = `data: ${JSON.stringify(event)}\n\n`;
+    for (const res of listeners) res.write(line);
+    return listeners.size;
+  };
+  const store = await openStore(dir, (project, change) => void tell({ project, ...change }));
   const report = (e: Error) => console.error(`mcp: ${e.message}`);
-  const mcp = toNodeHandler(createMcpHandler(() => mcpServer(store, self), { onerror: report }), { maxRequestBodySize: MAX_BODY, onerror: report });
+  const mcp = toNodeHandler(createMcpHandler(() => mcpServer(store, self, (show) => tell({ show })), { onerror: report }), { maxRequestBodySize: MAX_BODY, onerror: report });
   let hosts = new Set<string>(); // filled in once the port is bound: tests listen on port 0
   let origins = new Set<string>();
   let self = ""; // this app's address, for links in MCP replies
@@ -88,14 +92,24 @@ export async function start({ port = 4800, dir = join(import.meta.dirname, "..",
     if (asset) return void res.writeHead(200, { "content-type": ASSET_TYPES[path], "cache-control": "no-store" }).end(asset);
     if (get && path === "/api/events") return subscribe(res);
     if (get && path === "/api/projects") return send(res, 200, { ok: true, projects: await store.list() });
-    if (get && id && !action) return answer(res, await store.get(id));
+    if (get && id && !action) {
+      const r = await store.get(id);
+      if (!r.ok) return answer(res, r);
+      // Derived for the page only, outside the store's lock: how ELK routed the edges of each diagram it laid out.
+      const drawn: Record<string, Awaited<ReturnType<typeof routes>>> = {};
+      for (const d of r.project.diagrams) drawn[d.id] = await routes(d);
+      return send(res, 200, { ...r, routes: drawn });
+    }
     if (post && path === "/api/projects") return answer(res, await withBody(req, CreateBody, (b) => store.create(b.name, USER, b.direction)));
     if (post && action === "edit") return answer(res, await withBody(req, z.unknown(), (b) => store.edit(id, b, USER)));
     if (post && action === "undo") return answer(res, await withBody(req, UndoBody, (b) => store.undo(id, b.seq, USER, b.redo)));
     send(res, 404, fail("NOT_FOUND", `there is no ${req.method} ${path}`));
   }
 
-  /** Server-sent events: one `data:` line per committed change. The UI refetches on each, and on reconnect. */
+  /**
+   * Server-sent events: one `data:` line per committed change (the UI refetches on each, and on reconnect), and one
+   * `{show}` line when an assistant asks the page to display an item.
+   */
   function subscribe(res: ServerResponse) {
     res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store" });
     res.write(": connected\n\n"); // sends the headers now, so the client sees the stream open

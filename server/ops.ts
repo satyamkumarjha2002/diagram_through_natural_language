@@ -1,7 +1,7 @@
 // An edit is a batch of ops applied in order to a copy of the project. The first op that fails cancels the
 // whole batch, and the caller's project object is never modified: a failed batch changes nothing.
 import { z } from "zod";
-import { checkInvariants, coord, direction, issues, item, kind, label, metaKey, newlyDetached, size, text, usedIn } from "../shared/model.ts";
+import { checkInvariants, coord, direction, evidenceList, issues, item, kind, label, metaKey, newlyDetached, reading, size, source, text, usedIn } from "../shared/model.ts";
 import type { Diagram, Edge, Id, Node, ProjectFile } from "../shared/model.ts";
 
 export type Code = "INVALID" | "NOT_FOUND" | "CONFLICT" | "IN_USE" | "CORRUPT" | "UNAVAILABLE";
@@ -23,6 +23,10 @@ const content = {
   inputs: clearable(z.array(item)).describe("What it takes in."),
   outputs: clearable(z.array(item)).describe("What it produces."),
   meta: clearable(z.record(metaKey, item)).describe("Other facts, as key/value text."),
+  evidence: clearable(evidenceList).describe(
+    'Where the source shows this: [{file, lines: [from, to], symbol}], file relative to the project\'s source root. The server opens the file (at the recorded revision) and refuses a citation that does not hold: a file that is not there, lines past its end, a symbol not in those lines.',
+  ),
+  unknown: clearable(item).describe('What the source (or the conversation) does not show about it, said plainly: "Which service sends these requests is not in this repo".'),
   link: clearable(id).describe("The block's internal diagram (process and decision blocks only). Many blocks may link one diagram. null unlinks."),
   group: clearable(id).describe("The group node, in the same diagram, that contains this node. null takes it out."),
   refs: clearable(z.array(id)).describe("See-also links to other diagrams or nodes. A removed target is dropped from here."),
@@ -31,19 +35,45 @@ const content = {
   w: size.optional().describe("Width of a group in px."),
   h: size.optional().describe("Height of a group in px."),
 };
-const nodeKind = kind.describe("start, end, process, decision, note (a comment), or group (a container that other nodes join with group).");
+const nodeKind = kind.describe(
+  "start, end, process, decision, note (a comment), group (a container that other nodes join with group), or boundary (on a page that opens a block: one of that block's neighbours on the page above, named by of; its label follows that block).",
+);
+const of = clearable(id).describe("boundary only: the block on the page above that this boundary block stands for, one of the opened block's neighbours.");
+const edgeFacts = {
+  evidence: content.evidence,
+  unknown: content.unknown,
+};
+const dense = clearable(z.literal(true)).describe("true: a deliberately dense reference page; the 8-block limit does not apply. null clears it.");
+const pageType = clearable(reading).describe(
+  'What the page\'s arrows mean. "flow": steps in the order they happen (an unlabelled arrow reads "then"). "map": parts and their relationships (label each arrow with what its source does to its target). Unset, the reader is only told that things are connected.',
+);
 
 const Op = z.discriminatedUnion("op", [
-  z.strictObject({ op: z.literal("update_project"), name: label.optional(), description: clearable(text) }),
-  z.strictObject({ op: z.literal("add_diagram"), ref: ref.optional(), title: label, description: clearable(text), direction: direction.optional() }),
-  z.strictObject({ op: z.literal("update_diagram"), id, title: label.optional(), description: clearable(text), direction: direction.optional() }),
+  z.strictObject({
+    op: z.literal("update_project"),
+    name: label.optional(),
+    description: clearable(text),
+    source: clearable(source).describe(
+      "The code this project is drawn from: {root: the absolute path of the repository folder, revision: the commit drawn from (git rev-parse HEAD)}. With a source, every claim is checked against that code. null: a new design, drawn from the conversation.",
+    ),
+  }),
+  z.strictObject({ op: z.literal("add_diagram"), ref: ref.optional(), title: label, description: clearable(text), type: pageType, reference: dense, direction: direction.optional() }),
+  z.strictObject({ op: z.literal("update_diagram"), id, title: label.optional(), description: clearable(text), type: pageType, reference: dense, direction: direction.optional() }),
   z.strictObject({ op: z.literal("remove_diagram"), id }),
   z.strictObject({ op: z.literal("set_root"), id }),
-  z.strictObject({ op: z.literal("add_node"), ref: ref.optional(), diagram: id, kind: nodeKind, label, ...content }),
-  z.strictObject({ op: z.literal("update_node"), id, kind: nodeKind.optional(), label: label.optional(), ...content }),
+  z.strictObject({
+    op: z.literal("add_node"),
+    ref: ref.optional(),
+    diagram: id,
+    kind: nodeKind,
+    label: label.optional().describe("Required, except on a boundary block: that one takes the label of the block it stands for."),
+    of,
+    ...content,
+  }),
+  z.strictObject({ op: z.literal("update_node"), id, kind: nodeKind.optional(), label: label.optional(), of, ...content }),
   z.strictObject({ op: z.literal("remove_node"), id }),
-  z.strictObject({ op: z.literal("add_edge"), ref: ref.optional(), from: id, to: id, label: clearable(label) }),
-  z.strictObject({ op: z.literal("update_edge"), id, from: id.optional(), to: id.optional(), label: clearable(label) }),
+  z.strictObject({ op: z.literal("add_edge"), ref: ref.optional(), from: id, to: id, label: clearable(label), ...edgeFacts }),
+  z.strictObject({ op: z.literal("update_edge"), id, from: id.optional(), to: id.optional(), label: clearable(label), ...edgeFacts }),
   z.strictObject({ op: z.literal("remove_edge"), id }),
   z.strictObject({
     op: z.literal("arrange"),
@@ -51,16 +81,31 @@ const Op = z.discriminatedUnion("op", [
     discard_manual: z.boolean().optional().describe("Needed when the diagram has hand-placed positions: arrange discards them."),
   }),
 ]);
-type Op = z.infer<typeof Op>;
-
-export const Batch = z.strictObject({
-  expected: z
-    .record(z.string().regex(/^d[1-9][0-9]*$/, "expected is keyed by diagram id"), z.number().int().nonnegative())
-    .optional()
-    .describe("The version, from get_diagram, of every existing diagram the ops change. If one changed since, nothing is saved (CONFLICT)."),
-  ops: z.array(Op).min(1).max(200).describe("Applied in order; all are saved, or none."),
-  summary: z.string().min(1).max(500).optional().describe("One line saying what changed and why, for the change log and the user."),
+// Not offered to anyone: only the workspace records a review, after checking it (confirm_page in mcp.ts).
+const SetReview = z.strictObject({
+  op: z.literal("set_review"),
+  id,
+  review: z.strictObject({
+    fingerprint: z.string(),
+    walkthrough: z.string(),
+    revision: z.string().optional(),
+    unsure: z.array(z.strictObject({ item: z.string().optional(), note: z.string() })).optional(),
+  }),
 });
+const Internal = z.discriminatedUnion("op", [...Op.options, SetReview]);
+type Op = z.infer<typeof Internal>;
+
+const batchOf = <T extends z.ZodType>(op: T) =>
+  z.strictObject({
+    expected: z
+      .record(z.string().regex(/^d[1-9][0-9]*$/, "expected is keyed by diagram id"), z.number().int().nonnegative())
+      .optional()
+      .describe("The version, from get_diagram, of every existing diagram the ops change. If one changed since, nothing is saved (CONFLICT)."),
+    ops: z.array(op).min(1).max(200).describe("Applied in order; all are saved, or none."),
+    summary: z.string().min(1).max(500).optional().describe("One line saying what changed and why, for the change log and the user."),
+  });
+export const Batch = batchOf(Op);
+const InternalBatch = batchOf(Internal);
 
 export interface DiagramChange { id: Id; title: string; status: "added" | "changed" | "removed"; added: Id[]; updated: Id[]; removed: Id[] }
 export interface Applied {
@@ -93,8 +138,9 @@ function setOpt<T extends object>(o: T, key: keyof T & string, v: unknown) {
   else bag[key] = v;
 }
 
-export function applyBatch(project: ProjectFile, input: unknown): Applied | Fail {
-  const parsed = Batch.safeParse(input);
+/** `internal`: the workspace's own batch, which may also record a review (set_review). */
+export function applyBatch(project: ProjectFile, input: unknown, internal = false): Applied | Fail {
+  const parsed = (internal ? InternalBatch : Batch).safeParse(input);
   if (!parsed.success) return fail("INVALID", `${issues(parsed.error).join("; ")}. Nothing was saved.`);
   const { ops } = parsed.data;
   const expected = parsed.data.expected ?? {};
@@ -185,7 +231,8 @@ export function applyBatch(project: ProjectFile, input: unknown): Applied | Fail
     setOpt(n, "group", target);
   };
   const fill = (d: Diagram, n: Node, op: Extract<Op, { op: "add_node" | "update_node" }>) => {
-    for (const key of ["description", "rules", "inputs", "outputs", "meta"] as const) setOpt(n, key, op[key]);
+    for (const key of ["description", "rules", "inputs", "outputs", "meta", "evidence", "unknown"] as const) setOpt(n, key, op[key]);
+    if (op.of !== undefined) setOpt(n, "of", op.of && resolve(op.of));
     if (op.link !== undefined) setOpt(n, "link", op.link && resolve(op.link));
     if (op.refs !== undefined) setOpt(n, "refs", op.refs && [...new Set(op.refs.map(resolve))]);
     for (const key of ["x", "y", "w", "h"] as const) {
@@ -210,16 +257,54 @@ export function applyBatch(project: ProjectFile, input: unknown): Applied | Fail
     }
   };
 
+  /** A boundary block stands for a block of the page above: when that block goes, so does the boundary block, with its arrows. */
+  const dropBoundaries = (gone: Set<Id>) => {
+    const lost = new Set<Id>();
+    for (const before of draft.diagrams) {
+      if (!before.nodes.some((n) => n.kind === "boundary" && gone.has(n.of!))) continue;
+      const d = edit(before.id, false); // a side effect of the caller's op: no version needed
+      for (const n of d.nodes.filter((x) => x.kind === "boundary" && gone.has(x.of!))) {
+        for (const e of d.edges.filter((e) => e.from === n.id || e.to === n.id)) {
+          where.delete(e.id);
+          mark(d.id, "removed", e.id);
+        }
+        d.edges = d.edges.filter((e) => e.from !== n.id && e.to !== n.id);
+        d.nodes = d.nodes.filter((x) => x !== n);
+        where.delete(n.id);
+        mark(d.id, "removed", n.id);
+        lost.add(n.id);
+        warnings.push(`${n.id} in ${d.id} stood for ${n.of}, which is gone, so it was removed with its arrows`);
+      }
+    }
+    if (lost.size) stripRefs(lost);
+  };
+  /** A boundary block's label is the label of the block it stands for, also after a rename. */
+  const syncBoundaries = () => {
+    const labels = new Map(draft.diagrams.flatMap((d) => d.nodes.map((n) => [n.id, n.label] as const)));
+    for (const before of draft.diagrams) {
+      if (!before.nodes.some((n) => n.kind === "boundary" && labels.has(n.of!) && labels.get(n.of!) !== n.label)) continue;
+      const d = edit(before.id, false);
+      for (const n of d.nodes)
+        if (n.kind === "boundary" && labels.has(n.of!) && labels.get(n.of!) !== n.label) {
+          n.label = labels.get(n.of!)!;
+          mark(d.id, "updated", n.id);
+        }
+    }
+  };
+
   const apply = (op: Op): void => {
     switch (op.op) {
       case "update_project": {
         if (op.name !== undefined) draft.name = op.name;
         setOpt(draft, "description", op.description);
+        setOpt(draft, "source", op.source);
         break;
       }
       case "add_diagram": {
         const d: Diagram = { id: allocate("d"), title: op.title, direction: op.direction ?? "LR", layout: "auto", version: 0, nodes: [], edges: [] };
         setOpt(d, "description", op.description);
+        setOpt(d, "type", op.type);
+        setOpt(d, "reference", op.reference);
         draft.diagrams.push(d);
         created.add(d.id);
         copied.add(d.id);
@@ -232,6 +317,12 @@ export function applyBatch(project: ProjectFile, input: unknown): Applied | Fail
         if (op.direction !== undefined && op.direction !== d.direction) turned.add(d.id);
         if (op.direction !== undefined) d.direction = op.direction;
         setOpt(d, "description", op.description);
+        setOpt(d, "type", op.type);
+        setOpt(d, "reference", op.reference);
+        break;
+      }
+      case "set_review": {
+        setOpt(edit(op.id), "review", op.review);
         break;
       }
       case "remove_diagram": {
@@ -245,6 +336,7 @@ export function applyBatch(project: ProjectFile, input: unknown): Applied | Fail
         draft.diagrams = draft.diagrams.filter((x) => x !== d);
         for (const x of [...d.nodes, ...d.edges]) where.delete(x.id);
         stripRefs(new Set([d.id, ...d.nodes.map((n) => n.id)]));
+        dropBoundaries(new Set(d.nodes.map((n) => n.id)));
         break;
       }
       case "set_root": {
@@ -255,7 +347,9 @@ export function applyBatch(project: ProjectFile, input: unknown): Applied | Fail
       }
       case "add_node": {
         const d = edit(op.diagram);
-        const n: Node = { id: allocate("n"), kind: op.kind, label: op.label, x: 0, y: 0 }; // until layout places it
+        // A boundary block's label follows the block it stands for: syncBoundaries sets it once all ops have run.
+        if (op.label === undefined && op.kind !== "boundary") throw new OpError("INVALID", "label is required");
+        const n: Node = { id: allocate("n"), kind: op.kind, label: op.label ?? "…", x: 0, y: 0 }; // until layout places it
         if (op.x === undefined && op.y === undefined) unplaced.add(n.id);
         if (op.kind === "group") Object.assign(n, GROUP);
         setOpt(n, "group", op.group && resolve(op.group));
@@ -271,6 +365,8 @@ export function applyBatch(project: ProjectFile, input: unknown): Applied | Fail
         if (op.kind !== undefined && op.kind !== n.kind) {
           if (op.kind === "group" || n.kind === "group")
             throw new OpError("INVALID", `${n.id} cannot change kind to or from group: remove it and add a new node`);
+          if (op.kind === "boundary" || n.kind === "boundary")
+            throw new OpError("INVALID", `${n.id} cannot change kind to or from boundary: remove it and add a new node`);
           n.kind = op.kind;
         }
         if (op.label !== undefined) n.label = op.label;
@@ -299,6 +395,7 @@ export function applyBatch(project: ProjectFile, input: unknown): Applied | Fail
         where.delete(n.id);
         mark(d.id, "removed", n.id);
         stripRefs(new Set([n.id])); // its internal diagram (link) is kept; `detached` reports it if now unreachable
+        dropBoundaries(new Set([n.id]));
         break;
       }
       case "add_edge": {
@@ -306,6 +403,8 @@ export function applyBatch(project: ProjectFile, input: unknown): Applied | Fail
         const d = edit(home);
         const e: Edge = { id: allocate("e"), from, to: endpoint(op.to, d) };
         setOpt(e, "label", op.label);
+        setOpt(e, "evidence", op.evidence);
+        setOpt(e, "unknown", op.unknown);
         d.edges.push(e);
         where.set(e.id, d.id);
         mark(d.id, "added", e.id);
@@ -317,6 +416,8 @@ export function applyBatch(project: ProjectFile, input: unknown): Applied | Fail
         if (op.from !== undefined) e.from = endpoint(op.from, d);
         if (op.to !== undefined) e.to = endpoint(op.to, d);
         setOpt(e, "label", op.label);
+        setOpt(e, "evidence", op.evidence);
+        setOpt(e, "unknown", op.unknown);
         mark(d.id, "updated", e.id);
         break;
       }
@@ -337,6 +438,8 @@ export function applyBatch(project: ProjectFile, input: unknown): Applied | Fail
     }
   };
 
+  // Invariants hold after every op. A new boundary block is still labelled "…" between its op and the sync below:
+  // the label is not an invariant, so nothing in between depends on it.
   for (const [i, op] of ops.entries()) {
     try {
       apply(op);
@@ -348,6 +451,7 @@ export function applyBatch(project: ProjectFile, input: unknown): Applied | Fail
       return fail(e.code, `ops[${i}] (${op.op}): ${e.message}. Nothing was saved.`);
     }
   }
+  syncBoundaries();
 
   // Checked after all ops: an arrange later in the same batch does lay the turned diagram out.
   for (const d of draft.diagrams)

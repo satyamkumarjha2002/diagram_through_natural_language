@@ -143,14 +143,19 @@ export async function openStore(dir: string, onChange: (project: string, change:
     }
   }
 
+  /** The ids of the project files in the folder, valid or not. */
+  const ids = async () =>
+    (await readdir(dir)).sort().flatMap((f) => {
+      const id = f.endsWith(".json") ? f.slice(0, -5) : "";
+      return PROJECT_ID.test(id) && !DEVICE.test(id) ? [id] : [];
+    });
+
   return {
     /** Every project file in the folder; an invalid one is listed with its error. */
     list: () =>
       locked(async () => {
         const out: ({ id: string; name: string; diagrams: number; seq: number } | { id: string; error: string })[] = [];
-        for (const f of (await readdir(dir)).sort()) {
-          const id = f.endsWith(".json") ? f.slice(0, -5) : "";
-          if (!PROJECT_ID.test(id) || DEVICE.test(id)) continue;
+        for (const id of await ids()) {
           const s = await load(id);
           if (s.ok) out.push({ id, name: s.project.name, diagrams: s.project.diagrams.length, seq: s.project.seq });
           else if (s.code !== "NOT_FOUND") out.push({ id, error: `${s.code}: ${s.message}` });
@@ -158,14 +163,23 @@ export async function openStore(dir: string, onChange: (project: string, change:
         return out;
       }),
 
-    /** A new project whose id (its file name) comes from the name; its root diagram is d1. */
+    /**
+     * A new project whose id (its file name) comes from the name; its root diagram is d1. One project per name: a
+     * second one would list the same system twice, so it is refused and the answer names the project that has the name.
+     */
     create: (name: string, actor: string, direction: "LR" | "TB" = "LR") =>
       locked(async () => {
         const named = label.safeParse(name);
         if (!named.success) return fail("INVALID", `name: ${issues(named.error).join("; ")}`);
+        for (const other of await ids()) {
+          const s = await load(other);
+          if (s.ok && sameName(s.project.name, name))
+            return fail("IN_USE", `a project named "${s.project.name}" already exists (id ${other}): use that one (get_project) instead of creating it again. Nothing was created.`, { existing: other });
+        }
         const base = slug(name);
         let id = base;
-        for (let n = 2; DEVICE.test(id) || entries.has(id) || (await exists(file(id))); n++)
+        // The files decide which ids are taken: a project whose file was removed while the app runs frees its id.
+        for (let n = 2; DEVICE.test(id) || (await exists(file(id))); n++)
           id = `${base.slice(0, 38 - String(n).length).replace(/-+$/, "")}-${n}`;
         const project: ProjectFile = {
           format: 1, name, root: "d1", seq: 1, nextId: 2,
@@ -191,12 +205,12 @@ export async function openStore(dir: string, onChange: (project: string, change:
         return { ok: true as const, project: s.project, changes: s.entry.log.slice(-20), undo: next(s.entry.undo), redo: next(s.entry.redo) };
       }),
 
-    /** Applies one batch (see ops.ts): all of it is saved, or none of it. */
-    edit: (id: string, input: unknown, actor: string) =>
+    /** Applies one batch (see ops.ts): all of it is saved, or none of it. `internal`: the workspace's own batch (a review). */
+    edit: (id: string, input: unknown, actor: string, internal = false) =>
       locked(async () => {
         const s = await load(id);
         if (!s.ok) return s;
-        const r = applyBatch(s.project, input);
+        const r = applyBatch(s.project, input, internal);
         if (!r.ok) {
           if (r.code === "CONFLICT") r.changes_since = since(s.entry.log, r.stale as { diagram: Id; expected: number }[]);
           return r;
@@ -267,6 +281,12 @@ const push = <T>(list: T[], x: T) => {
 };
 
 const exists = (path: string) => stat(path).then(() => true, () => false);
+
+/** Two names for one project: equal once case and punctuation are ignored ("Constra AI", "constra_ai"). */
+function sameName(a: string, b: string) {
+  const key = (s: string) => s.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, " ").trim(); // marks stay: they are the vowels of Devanagari
+  return key(a) ? key(a) === key(b) : a === b; // a name of punctuation only has no key: then only the same text is the same name
+}
 
 /** "Purchase Order" → "purchase-order", "Ünïcödé" → "unicode"; a name with no Latin letters or digits → "project". */
 const slug = (name: string) =>

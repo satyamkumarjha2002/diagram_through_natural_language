@@ -1,5 +1,6 @@
-// The details panel: the selected node, the selected edge, or (nothing selected) the diagram itself. Every field saves
-// when it loses focus, as one edit through the same API the agent uses.
+// The editor, shown after "Edit": the fields of the selected node, the selected edge, or (nothing selected) the diagram
+// itself. Every field saves when it loses focus, as one edit through the same API the agent uses. Reading is
+// ui/reader.tsx.
 import { useEffect, useRef, useState } from "react";
 import type { ChangeEvent, KeyboardEvent } from "react";
 import { paths, usedIn } from "../shared/model.ts";
@@ -80,13 +81,13 @@ export function Panel({ p, d, node, edge, edit, open, drill }: PanelProps) {
   if (edge) {
     const end = (id: Id) => d.nodes.find((n) => n.id === id)?.label ?? id;
     return (
-      <aside className="panel">
+      <>
         <h3>Connection {edge.id}</h3>
         <p>
           {end(edge.from)} → {end(edge.to)}
         </p>
         <Field key={`${edge.id}:label`} label="Label" value={edge.label ?? ""} hint="yes, no, on error…" save={(v) => edit([{ op: "update_edge", id: edge.id, label: v }])} />
-      </aside>
+      </>
     );
   }
 
@@ -97,12 +98,12 @@ export function Panel({ p, d, node, edge, edit, open, drill }: PanelProps) {
     const users = node.link ? usedIn(p, node.link).length : 0;
     const expandable = node.kind === "process" || node.kind === "decision";
     return (
-      <aside className="panel">
+      <>
         <h3>
           {node.kind} {node.id}
         </h3>
         <Field key={k("label")} label="Label" value={node.label} save={(v) => v.trim() && set({ label: v.trim() })} />
-        {node.kind !== "group" && (
+        {node.kind !== "group" && node.kind !== "boundary" && (
           <label>
             Kind
             <select value={node.kind} onChange={(e) => set({ kind: e.target.value })}>
@@ -118,7 +119,7 @@ export function Panel({ p, d, node, edge, edit, open, drill }: PanelProps) {
             <div className="caption">Internal diagram</div>
             {node.link ? (
               <div className="row">
-                <button onClick={() => drill(node.id)}>▸ {title(node.link)}</button>
+                <button onClick={() => drill(node.id)}>Open steps: {title(node.link)}</button>
                 {users > 1 && <span className="muted">shared by {users} blocks</span>}
                 <button onClick={() => set({ link: null })} title="The diagram is kept">
                   Unlink
@@ -190,7 +191,7 @@ export function Panel({ p, d, node, edge, edit, open, drill }: PanelProps) {
             </ul>
           </div>
         )}
-      </aside>
+      </>
     );
   }
 
@@ -198,10 +199,18 @@ export function Panel({ p, d, node, edge, edit, open, drill }: PanelProps) {
   const reached = paths(p);
   const loose = p.diagrams.filter((x) => !reached.has(x.id));
   return (
-    <aside className="panel">
+    <>
       <h3>Diagram {d.id}</h3>
       <Field key={`${d.id}:title`} label="Title" value={d.title} save={(v) => v.trim() && edit([{ op: "update_diagram", id: d.id, title: v.trim() }])} />
-      <Field key={`${d.id}:description`} label="Description" multi value={d.description ?? ""} save={(v) => edit([{ op: "update_diagram", id: d.id, description: v }])} />
+      <Field key={`${d.id}:description`} label="Description" multi value={d.description ?? ""} hint="The question this page answers, in a sentence" save={(v) => edit([{ op: "update_diagram", id: d.id, description: v }])} />
+      <label>
+        Its arrows mean
+        <select value={d.type ?? ""} onChange={(e) => edit([{ op: "update_diagram", id: d.id, type: e.target.value || null }])}>
+          <option value="">(not said)</option>
+          <option value="flow">Steps in order (flow)</option>
+          <option value="map">Relationships between parts (map)</option>
+        </select>
+      </label>
       <div className="section">
         <div className="caption">Used in</div>
         {d.id === p.root ? (
@@ -235,6 +244,6 @@ export function Panel({ p, d, node, edge, edit, open, drill }: PanelProps) {
           </ul>
         </div>
       )}
-    </aside>
+    </>
   );
 }

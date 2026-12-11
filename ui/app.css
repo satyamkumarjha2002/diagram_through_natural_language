@@ -1,69 +1,170 @@
 /* The node sizes in shared/model.ts assume this font: 13px with 18px lines (checked in M0). */
 * { box-sizing: border-box; }
 html, body, #root { margin: 0; height: 100%; }
-body { font: 13px/18px system-ui, "Segoe UI", sans-serif; color: #0f172a; background: #f8fafc; }
+/* --accent is the one colour of the selection (ui/main.tsx draws the arrowheads in the same value). */
+body { font: 13px/18px system-ui, "Segoe UI", sans-serif; color: #0f172a; background: #f8fafc; --accent: #2563eb; --ink: #334155; --line: #e2e8f0; }
 button, select, input, textarea { font: inherit; color: inherit; }
-a { color: #0369a1; cursor: pointer; text-decoration: none; }
+a { color: #1d4ed8; cursor: pointer; text-decoration: none; }
 a:hover { text-decoration: underline; }
 .muted { color: #64748b; }
+:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
 
-.app { display: grid; grid-template-rows: auto 1fr; height: 100%; }
-.bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px 10px; border-bottom: 1px solid #e2e8f0; background: #fff; min-width: 0; }
-.bar .spacer { flex: 1; }
-.bar > button, .bar > select, .bar summary { height: 28px; padding: 0 8px; border: 1px solid #cbd5e1; border-radius: 5px; background: #fff; cursor: pointer; white-space: nowrap; }
+.app { display: flex; flex-direction: column; height: 100%; }
+.bar, .tools { display: flex; align-items: center; gap: 6px; padding: 6px 10px; border-bottom: 1px solid var(--line); background: #fff; min-width: 0; }
+.tools { background: #fffbeb; }
+.tools strong { margin-right: 4px; }
+.tools .muted { margin-left: 6px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.bar > button, .bar > select, .bar summary, .tools > button, .tools > select { flex: none; height: 30px; padding: 0 10px; border: 1px solid #cbd5e1; border-radius: 6px; background: #fff; cursor: pointer; white-space: nowrap; }
+.bar > select { max-width: 190px; }
 .bar summary { display: flex; align-items: center; list-style: none; }
-.bar > button:disabled, .bar > select:disabled { opacity: .45; cursor: default; }
-.bar > button.on { background: #e0f2fe; border-color: #7dd3fc; }
-.crumbs { display: flex; align-items: center; min-width: 0; overflow: hidden; white-space: nowrap; }
+.bar > button:disabled, .tools > button:disabled { opacity: .45; cursor: default; }
+.bar > button.on { background: #eff6ff; border-color: #93c5fd; }
+.bar > button.primary { background: #0f172a; border-color: #0f172a; color: #fff; font-weight: 600; }
+/* The path takes the room that is left and is cut at its end: the page's own title stands below it in full. */
+.crumbs { flex: 1 1 0; min-width: 40px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .crumbs .sep { color: #94a3b8; }
 .crumbs .here { font-weight: 600; }
 
-.menu { position: relative; }
-.menu .list { position: absolute; top: 32px; left: 0; z-index: 20; min-width: 280px; max-height: 60vh; overflow: auto; background: #fff; border: 1px solid #cbd5e1; border-radius: 6px; box-shadow: 0 8px 24px rgba(15, 23, 42, .12); }
+.menu { position: relative; flex: none; }
+.menu .list { position: absolute; top: 34px; left: 0; z-index: 20; min-width: 280px; max-width: 90vw; max-height: 60vh; overflow: auto; background: #fff; border: 1px solid #cbd5e1; border-radius: 6px; box-shadow: 0 8px 24px rgba(15, 23, 42, .12); }
 .search .list { left: auto; right: 0; }
-.list button { display: block; width: 100%; text-align: left; border: 0; padding: 6px 10px; background: #fff; cursor: pointer; }
+.list button { display: block; width: 100%; text-align: left; border: 0; padding: 7px 10px; background: #fff; cursor: pointer; }
 .list button:hover, .list button.active { background: #f1f5f9; }
 .list .kind { display: inline-block; min-width: 58px; color: #64748b; font-size: 11px; text-transform: uppercase; }
 .list .pad { padding: 6px 10px; }
-.search input { width: 220px; height: 28px; padding: 0 8px; border: 1px solid #cbd5e1; border-radius: 5px; }
+.search input { width: 200px; height: 30px; padding: 0 8px; border: 1px solid #cbd5e1; border-radius: 6px; }
 
-.main { display: grid; grid-template-columns: 1fr 320px; min-height: 0; }
+.heading { display: flex; align-items: baseline; gap: 14px; padding: 9px 14px; border-bottom: 1px solid var(--line); background: #fff; min-width: 0; }
+.heading h1 { flex: none; max-width: 50%; margin: 0; font-size: 18px; line-height: 24px; font-weight: 650; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.heading h1:focus { outline: none; } /* it takes the focus so that Tab goes on into the diagram, not to be shown */
+.status-pill { flex: none; align-self: center; padding: 1px 8px; border-radius: 999px; font-size: 12px; line-height: 18px; font-weight: 600; border: 1px solid; }
+.status-pill.checked { color: #065f46; background: #ecfdf5; border-color: #6ee7b7; }
+.status-pill.draft, .status-pill.changed { color: #92400e; background: #fffbeb; border-color: #fcd34d; }
+.reader .status { font-size: 14px; line-height: 20px; }
+.reader .status.draft, .reader .status.changed { padding: 8px 10px; border-radius: 6px; color: #92400e; background: #fffbeb; }
+.reader .status.checked { color: #065f46; }
+.reader .doubt p { margin: 8px 0 0; padding: 6px 10px; border-left: 3px solid #f59e0b; background: #fffbeb; font-size: 14px; line-height: 20px; }
+.reader .walkthrough h4 { margin: 14px 0 6px; font-size: 13px; }
+.heading p { margin: 0; font-size: 14px; line-height: 20px; color: #475569; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+
+.main { flex: 1; display: grid; grid-template-columns: 1fr 360px; min-height: 0; }
 .main.wide { grid-template-columns: 1fr; }
-.canvas { position: relative; min-height: 0; }
+.canvas { position: relative; min-width: 0; min-height: 0; background: #fcfdfe; }
 .hint { position: absolute; top: 40%; left: 0; right: 0; text-align: center; color: #64748b; pointer-events: none; }
-.panel { border-left: 1px solid #e2e8f0; background: #fff; overflow: auto; padding: 10px 14px 24px; }
-.panel h3 { margin: 4px 0 6px; font-size: 12px; color: #475569; text-transform: uppercase; letter-spacing: .04em; }
-.panel label, .panel .caption { display: block; margin-top: 10px; color: #64748b; font-size: 12px; }
-.panel input, .panel textarea, .panel select { display: block; width: 100%; margin-top: 2px; padding: 4px 6px; border: 1px solid #cbd5e1; border-radius: 4px; background: #fff; color: #0f172a; font-size: 13px; }
-.panel textarea { min-height: 54px; resize: vertical; }
-.panel .row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin-top: 4px; }
-.panel .row select { width: auto; flex: 1; margin: 0; }
-.panel button { padding: 3px 8px; border: 1px solid #cbd5e1; border-radius: 4px; background: #fff; cursor: pointer; }
-.panel ul { margin: 4px 0; padding-left: 18px; }
+.view { display: flex; gap: 6px; }
+.view button { height: 28px; padding: 0 10px; border: 1px solid #cbd5e1; border-radius: 6px; background: #fff; cursor: pointer; }
+.view button:hover { background: #f1f5f9; }
 
-.toasts { position: fixed; right: 12px; bottom: 12px; display: flex; flex-direction: column; gap: 6px; z-index: 30; }
+.panel { border-left: 1px solid var(--line); background: #fff; overflow: auto; padding: 0 18px 28px; }
+.panel > header { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 6px; margin: 0 -18px; padding: 8px 18px; background: #fff; border-bottom: 1px solid var(--line); }
+.panel > header .what { flex: 1; font-size: 12px; font-weight: 600; letter-spacing: .05em; text-transform: uppercase; color: #64748b; }
+.panel > header button { height: 28px; padding: 0 10px; border: 1px solid #cbd5e1; border-radius: 6px; background: #fff; cursor: pointer; }
+
+/* An item's ID with its Copy button, at the top of its details in both modes. */
+.panel .ident { display: flex; align-items: center; gap: 8px; margin: 0 0 12px; font-size: 13px; line-height: 18px; white-space: nowrap; }
+.panel .ident code { min-width: 0; padding: 2px 6px; border-radius: 4px; background: #f1f5f9; font: 12px/18px ui-monospace, Consolas, monospace; overflow: hidden; text-overflow: ellipsis; user-select: all; }
+.panel .ident button { flex: none; height: 24px; padding: 0 10px; border: 1px solid #cbd5e1; border-radius: 6px; background: #fff; cursor: pointer; font-size: 12px; }
+.editor .ident { margin: 12px 0 0; }
+
+/* The editor (after "Edit"): compact fields. */
+.editor h3 { margin: 12px 0 6px; font-size: 12px; color: #475569; text-transform: uppercase; letter-spacing: .04em; }
+.editor label, .editor .caption { display: block; margin-top: 10px; color: #64748b; font-size: 12px; }
+.editor input, .editor textarea, .editor select { display: block; width: 100%; margin-top: 2px; padding: 4px 6px; border: 1px solid #cbd5e1; border-radius: 4px; background: #fff; color: #0f172a; font-size: 13px; }
+.editor textarea { min-height: 54px; resize: vertical; }
+.editor .row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin-top: 4px; }
+.editor .row select { width: auto; flex: 1; margin: 0; }
+.editor .row button { padding: 3px 8px; border: 1px solid #cbd5e1; border-radius: 4px; background: #fff; cursor: pointer; }
+.editor ul { margin: 4px 0; padding-left: 18px; }
+
+/* The reading panel: one surface, text at reading size, light dividers between its parts. */
+.reader { font-size: 15px; line-height: 22px; }
+.reader h2 { margin: 16px 0 8px; font-size: 21px; line-height: 27px; font-weight: 650; overflow-wrap: anywhere; }
+.reader h2:focus { outline: none; } /* it takes the focus to be read next, not to be shown */
+.reader p { margin: 0 0 10px; white-space: pre-line; overflow-wrap: anywhere; }
+.reader .how, .reader .part { color: #475569; font-size: 14px; line-height: 20px; }
+.reader .part button { padding: 0; border: 0; background: none; color: #1d4ed8; cursor: pointer; font-size: inherit; }
+.reader section, .reader details { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--line); }
+.reader h3 { margin: 0 0 8px; font-size: 14px; line-height: 20px; font-weight: 650; color: #334155; }
+.reader h4 { margin: 12px 0 4px; font-size: 13px; line-height: 18px; font-weight: 600; color: #475569; }
+.reader ul { margin: 0 0 6px; padding-left: 20px; }
+.reader li { margin-bottom: 4px; overflow-wrap: anywhere; }
+.reader .dest { display: flex; align-items: center; gap: 10px; width: 100%; margin: 0 0 6px; padding: 9px 12px; border: 1px solid #cbd5e1; border-radius: 8px; background: #fff; text-align: left; cursor: pointer; font-size: 15px; line-height: 21px; }
+.reader .dest:hover { background: #f1f5f9; border-color: #94a3b8; }
+.reader .dest .name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.reader .dest .cap { display: block; font-size: 13px; line-height: 18px; color: #475569; }
+.reader .dest .does { flex: none; font-size: 12px; color: #64748b; white-space: nowrap; }
+.reader .dest.later { border-style: dashed; border-color: #7c3aed; }
+.reader .dest.later .cap { color: #5b21b6; }
+.reader .dest.primary { margin: 4px 0 0; background: #0f172a; border-color: #0f172a; color: #fff; font-weight: 600; }
+.reader .dest.primary:hover { background: #1e293b; }
+.reader .dest.primary .cap { color: #cbd5e1; font-weight: 400; }
+.reader summary { cursor: pointer; font-size: 14px; line-height: 20px; font-weight: 650; color: #334155; }
+.reader summary .muted { font-weight: 400; }
+.reader dl { margin: 10px 0 0; font-size: 13px; line-height: 19px; }
+.reader dl div { display: grid; grid-template-columns: 96px 1fr; gap: 10px; padding: 3px 0; }
+.reader dt { color: #64748b; overflow-wrap: anywhere; }
+.reader dd { margin: 0; overflow-wrap: anywhere; }
+.reader details ul { font-size: 14px; line-height: 20px; }
+
+.toasts { position: fixed; right: 12px; bottom: 12px; display: flex; flex-direction: column; gap: 6px; z-index: 30; max-width: calc(100vw - 24px); }
 .toast { background: #0f172a; color: #fff; padding: 8px 12px; border-radius: 6px; max-width: 440px; box-shadow: 0 6px 18px rgba(0, 0, 0, .2); }
-.toast button { margin-left: 8px; background: transparent; color: #7dd3fc; border: 0; cursor: pointer; font-weight: 600; }
+.toast button { margin-left: 8px; background: transparent; color: #93c5fd; border: 0; cursor: pointer; font-weight: 600; }
 .banner { margin: 16px; padding: 10px 14px; border: 1px solid #fca5a5; background: #fef2f2; border-radius: 6px; white-space: pre-wrap; align-self: start; }
-.empty { display: grid; place-items: center; color: #64748b; }
+.empty { flex: 1; display: grid; place-items: center; color: #64748b; }
 
-/* Nodes. The box fills exactly the size the server laid out. */
-.box { position: relative; width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; padding: 0 10px; background: #fff; border: 1.5px solid #334155; border-radius: 6px; isolation: isolate; }
-.box.start, .box.end { border-radius: 999px; background: #ecfdf5; }
+/* Nodes. The box fills exactly the size the server laid out. A start is a green pill, an outcome a pill with a double
+   border, a decision a diamond: told apart by shape, with colour as the second cue. */
+.box { position: relative; width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; padding: 0 10px; background: #fff; border: 1.5px solid var(--ink); border-radius: 6px; isolation: isolate; }
+.box.start { border-radius: 999px; background: #ecfdf5; border-color: #047857; }
+.box.end { padding: 0 6px; border-radius: 999px; background: #f1f5f9; border: 4px double var(--ink); }
 .box.note { align-items: flex-start; padding-top: 10px; background: #fef9c3; border-style: dashed; }
+/* Where the inside of a block meets the page above: drawn as outside the page. */
+.box.boundary { background: #f8fafc; border: 1.5px dashed #94a3b8; color: #475569; }
+.box.boundary::before { content: "outside"; position: absolute; top: -17px; left: 2px; font-size: 11px; line-height: 14px; color: #64748b; letter-spacing: .02em; }
 .box.decision { padding: 0 44px; background: transparent; border: none; }
 .box.decision::before, .box.decision::after { content: ""; position: absolute; clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%); z-index: -1; }
-.box.decision::before { inset: 0; background: #334155; }
+.box.decision::before { inset: 0; background: var(--ink); }
 .box.decision::after { inset: 2px 3px; background: #eff6ff; }
-.box.linked:not(.decision) { box-shadow: 4px 4px 0 -1.5px #fff, 4px 4px 0 0 #334155; }
+.box.linked:not(.decision) { box-shadow: 4px 4px 0 -1.5px #fff, 4px 4px 0 0 var(--ink); }
 .label { width: 100%; text-align: center; }
 .line { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.badge { position: absolute; right: -8px; bottom: -10px; height: 18px; padding: 0 7px; border: 0; border-radius: 9px; background: #0369a1; color: #fff; font-size: 11px; line-height: 18px; cursor: pointer; white-space: nowrap; }
-.box.decision .badge { right: 50%; transform: translateX(50%); bottom: -6px; }
-.frame { width: 100%; height: 100%; border: 1.5px dashed #64748b; border-radius: 8px; background: rgba(226, 232, 240, .45); }
+/* "Open steps" sits on the bottom edge, clear of the sides where the arrows of a left-to-right page arrive and leave. */
+.badge { position: absolute; right: 8px; bottom: -11px; height: 20px; padding: 0 8px; border: 1.5px solid #fff; border-radius: 10px; background: #0f172a; color: #fff; font-size: 12px; line-height: 17px; cursor: pointer; white-space: nowrap; }
+.box.decision .badge { right: 0; top: 0; bottom: auto; } /* the corner the diamond leaves empty */
+.frame { width: 100%; height: 100%; border: 1.5px dashed #94a3b8; border-radius: 8px; background: rgba(226, 232, 240, .4); }
 .frame-title { padding: 8px 12px; font-weight: 600; color: #334155; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.react-flow__node.selected .box:not(.decision), .react-flow__node.selected .frame { outline: 2px solid #0ea5e9; outline-offset: 2px; }
-.react-flow__node.selected .box.decision::before { background: #0ea5e9; }
+
+/* Selection: the chosen item in the accent colour, what it touches outlined in it, everything else dimmed. */
+.react-flow__node:focus-visible { outline: 3px solid var(--accent); outline-offset: 5px; border-radius: 6px; }
+.react-flow__node.selected .box:not(.decision), .react-flow__node.selected .frame { outline: 3px solid var(--accent); outline-offset: 2px; }
+.react-flow__node.selected .box.decision::before { inset: -3px -5px; background: var(--accent); }
+.react-flow__node.near .box:not(.decision) { border-color: var(--accent); }
+.react-flow__node.near .box.decision::before { background: var(--accent); }
+.react-flow__node.far { opacity: .35; }
+.react-flow__edge.far { opacity: .2; }
+.react-flow__edge .react-flow__edge-path { stroke: #475569; stroke-width: 1.5; }
+.react-flow__edge.later .react-flow__edge-path { stroke: #7c3aed; stroke-dasharray: 7 5; } /* work that starts later, in the background */
+.react-flow__edge.near .react-flow__edge-path, .react-flow__edge.selected .react-flow__edge-path { stroke: var(--accent); stroke-width: 2.5; }
+.react-flow__edge-text { font-size: 12px; fill: #0f172a; }
+.react-flow__edge.later .react-flow__edge-text { fill: #5b21b6; }
+.react-flow__edge.near .react-flow__edge-text { font-weight: 600; }
 .react-flow__handle { width: 7px; height: 7px; background: #94a3b8; border: 0; }
+.reading .react-flow__handle { opacity: 0; pointer-events: none; } /* the dots start a new arrow: only while editing */
 .flash { animation: flash 2s ease-out; }
 @keyframes flash { from { box-shadow: 0 0 0 6px rgba(250, 204, 21, .95); } to { box-shadow: 0 0 0 6px rgba(250, 204, 21, 0); } }
+
+/* A narrow screen: the bar wraps, and the panel is a sheet below the canvas that "Close" dismisses. */
+@media (max-width: 760px) {
+  .wide-only { display: none; }
+  .bar, .tools { flex-wrap: wrap; }
+  .bar > select { flex: 1 1 100px; max-width: none; min-width: 100px; }
+  .crumbs { order: 9; flex-basis: 100%; }
+  .crumbs > span:first-child > .sep { display: none; } /* the path has its own row here: nothing stands before it */
+  .search { flex: 1 1 140px; min-width: 120px; }
+  .search input { width: 100%; }
+  .heading { flex-direction: column; gap: 2px; padding: 7px 12px; }
+  .heading h1 { max-width: 100%; font-size: 17px; white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; } /* a page's question keeps its last words */
+  .main { grid-template-columns: 1fr; grid-template-rows: 1fr minmax(0, 46%); }
+  .main.wide { grid-template-rows: 1fr; }
+  .panel { border-left: 0; border-top: 1px solid #cbd5e1; box-shadow: 0 -6px 18px rgba(15, 23, 42, .08); }
+}

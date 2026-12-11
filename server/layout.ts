@@ -11,15 +11,39 @@ import type { Applied } from "./ops.ts";
 const elk: ELK = new (ElkModule as unknown as new () => ELK)();
 const GAP = 48; // between nodes of a layer
 const LAYER_GAP = 64; // between layers
+// A page that says what its arrows mean (type) is laid out for reading. Measured on the 27 diagrams of the two readable
+// editions against a label put beside the start of its arrow: that put 21 labels on a neighbouring arrow's line, this
+// puts none, and the pages come out shorter.
+const READING = {
+  "elk.layered.spacing.nodeNodeBetweenLayers": "24", // a label takes a row of its own, so the rows can stand closer
+  "elk.layered.edgeLabels.centerLabelPlacementStrategy": "TAIL_LAYER", // the label beside the block its arrow leaves: where a reader chooses a branch
+  "elk.layered.considerModelOrder.strategy": "NODES_AND_EDGES", // blocks and arrows keep the order they were written in
+  // A loop makes ELK turn one of its arrows round. It starts with the block that has the most arrows out over arrows
+  // in; on a tie its default picks by chance, which drew a block before the one that leads to it (a decision before
+  // the start). This picks the block written first, so the arrow written as going back is the one that runs back.
+  // Page level only: ELK refuses the option on a group laid out with its parent (INCLUDE_CHILDREN), so a loop wholly
+  // inside a group is still broken by chance.
+  "elk.layered.cycleBreaking.strategy": "GREEDY_MODEL_ORDER",
+};
 const CLEAR = 16; // the least space kept around a node placed by hand-placement rules
 const PAD = { top: 40, left: 24, bottom: 24, right: 24 }; // inside a group: room for its title
+// These decide where nodes go. Changing one changes the picture ELK draws for the same content, and then the routes
+// below no longer belong to the coordinates already saved in a file: routes() notices and returns nothing for it.
 const OPTIONS = {
   "elk.algorithm": "layered",
   "elk.hierarchyHandling": "INCLUDE_CHILDREN", // groups and the edges into them are laid out together
   "elk.spacing.nodeNode": String(GAP),
   "elk.layered.spacing.nodeNodeBetweenLayers": String(LAYER_GAP),
   "elk.randomSeed": "1",
+  "elk.json.edgeCoords": "ROOT", // output only: routes in diagram coordinates, also for edges inside a group
 };
+
+/** How ELK routed one edge: its corner points and where it put the label, in diagram coordinates. */
+export interface Route { points: [number, number][]; label?: { x: number; y: number; w: number; h: number } }
+
+// Routes are derived, never saved: one entry per diagram object. The store never changes a diagram it has saved (an
+// edit works on a copy), so an entry is exactly "the routes of this version" and is dropped with it.
+const routed = new WeakMap<Diagram, Record<Id, Route> | null>();
 
 /** Lays out the diagrams a batch changed, and warns about labels it made too long to show. */
 export async function settle(r: Applied): Promise<string[]> {
@@ -45,36 +69,101 @@ export async function settle(r: Applied): Promise<string[]> {
   return warnings;
 }
 
-/** ELK's layered layout for the whole diagram. Only x/y (and a group's w/h) are kept, rounded: never ELK's own fields. */
-export async function layoutAll(d: Diagram): Promise<void> {
+/**
+ * ELK's layered layout of the whole diagram, as ELK returns it.
+ * A page that says what its arrows mean (type) gets the reading layout: rows close enough that about five of them
+ * fit a laptop screen at full text size, and each label on its own arrow (the line runs through the label's box).
+ * A page without a type keeps the layout its saved positions were made with: files written before types existed
+ * hold those positions, and routes() only trusts positions this layout reproduces.
+ */
+function run(d: Diagram): Promise<ElkNode> {
+  const reading = d.type !== undefined;
   const padding = `[top=${PAD.top},left=${PAD.left},bottom=${PAD.bottom},right=${PAD.right}]`;
   const children = (group?: Id): ElkNode[] =>
     d.nodes
       .filter((n) => n.group === group)
-      .map((n) => {
+      .map((n): ElkNode => {
         const inner = n.kind === "group" ? children(n.id) : [];
         if (inner.length) return { id: n.id, children: inner, layoutOptions: { "elk.padding": padding } };
         const { w, h } = nodeSize(n);
-        return { id: n.id, width: w, height: h };
+        // On a typed page, where the inside meets the page above: what comes in stands first, what goes out last.
+        const into = d.edges.some((e) => e.to === n.id);
+        const outOf = d.edges.some((e) => e.from === n.id);
+        const edge = reading && n.kind === "boundary" && into !== outOf ? (outOf ? "FIRST" : "LAST") : undefined;
+        return { id: n.id, width: w, height: h, ...(edge && { layoutOptions: { "elk.layered.layering.layerConstraint": edge } }) };
       });
-  const out = await elk.layout({
+  return elk.layout({
     id: "root",
-    layoutOptions: { ...OPTIONS, "elk.direction": d.direction === "TB" ? "DOWN" : "RIGHT" },
+    layoutOptions: { ...OPTIONS, ...(reading && READING), "elk.direction": d.direction === "TB" ? "DOWN" : "RIGHT" },
     children: children(undefined),
-    // Edge labels are sized so the layers leave room for them; edge routes are not kept (the UI draws its own).
-    edges: d.edges.map((e) => ({ id: e.id, sources: [e.from], targets: [e.to], labels: e.label ? [{ text: e.label, width: Math.min(e.label.length, 40) * 7 + 12, height: 18 }] : [] })),
+    // Edge labels are sized so the layers leave room for them: the page draws each label in the box ELK gave it.
+    edges: d.edges.map((e) => {
+      const label = { text: e.label, width: Math.min(e.label?.length ?? 0, 40) * 7 + 12, height: 18, ...(reading && { layoutOptions: { "elk.edgeLabels.inline": "true" } }) };
+      return { id: e.id, sources: [e.from], targets: [e.to], labels: e.label ? [label] : [] };
+    }),
   });
-  const byId = new Map(d.nodes.map((n) => [n.id, n]));
-  const copy = (list: ElkNode[] = []) => {
+}
+
+/** Where ELK put every node (x, y, and a group's w, h), rounded as a file holds them. */
+function placed(out: ElkNode): Map<Id, { x: number; y: number; w: number; h: number }> {
+  const at = new Map<Id, { x: number; y: number; w: number; h: number }>();
+  const walk = (list: ElkNode[] = []) => {
     for (const c of list) {
-      const n = byId.get(c.id)!;
-      n.x = Math.round(c.x ?? 0);
-      n.y = Math.round(c.y ?? 0);
-      if (n.kind === "group") Object.assign(n, { w: Math.round(c.width ?? n.w!), h: Math.round(c.height ?? n.h!) });
-      copy(c.children);
+      at.set(c.id, { x: Math.round(c.x ?? 0), y: Math.round(c.y ?? 0), w: Math.round(c.width ?? 0), h: Math.round(c.height ?? 0) });
+      walk(c.children);
     }
   };
-  copy(out.children);
+  walk(out.children);
+  return at;
+}
+
+/** An edge ELK routed in more than one section keeps no route: the page then draws it between its two ends. */
+function routesOf(out: ElkNode): Record<Id, Route> {
+  const tenth = (v = 0) => Math.round(v * 10) / 10;
+  const found: Record<Id, Route> = {};
+  for (const e of out.edges ?? []) {
+    const [section, more] = e.sections ?? [];
+    if (!section || more) continue;
+    const points = [section.startPoint, ...(section.bendPoints ?? []), section.endPoint].map((p): [number, number] => [tenth(p.x), tenth(p.y)]);
+    const l = e.labels?.[0];
+    found[e.id] = l ? { points, label: { x: tenth(l.x), y: tenth(l.y), w: l.width ?? 0, h: l.height ?? 0 } } : { points };
+  }
+  return found;
+}
+
+/** ELK's layered layout for the whole diagram. Only x/y (and a group's w/h) are kept, rounded: never ELK's own fields. */
+export async function layoutAll(d: Diagram): Promise<void> {
+  const out = await run(d);
+  const at = placed(out);
+  for (const n of d.nodes) {
+    const c = at.get(n.id)!;
+    n.x = c.x;
+    n.y = c.y;
+    if (n.kind === "group") Object.assign(n, { w: c.w || n.w!, h: c.h || n.h! });
+  }
+  routed.set(d, routesOf(out));
+}
+
+/**
+ * ELK's edge routes for a diagram that is laid out automatically, or nothing. Nothing moves: the layout is run again
+ * only to read its routes, and they are used only if it puts every node exactly where the file has it (the same
+ * content always gets the same picture). A hand-placed diagram, or a file whose positions are not ELK's, has no
+ * routes: the page draws those edges between the nodes' current positions.
+ */
+export async function routes(d: Diagram): Promise<Record<Id, Route> | undefined> {
+  if (d.layout !== "auto" || !d.edges.length) return undefined;
+  let found = routed.get(d);
+  if (found === undefined) {
+    const out = await run(d);
+    const at = placed(out);
+    const same = d.nodes.every((n) => {
+      const c = at.get(n.id);
+      return c !== undefined && c.x === n.x && c.y === n.y && (n.kind !== "group" || (c.w === n.w && c.h === n.h));
+    });
+    found = same ? routesOf(out) : null;
+    routed.set(d, found);
+  }
+  return found ?? undefined;
 }
 
 /**

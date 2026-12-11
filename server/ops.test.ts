@@ -59,6 +59,15 @@ test("a batch builds a linked, shared flow; $refs name the new items", () => {
   assert.match(r.summary, /Budget Validation \(d2\): new \+1 node/);
 });
 
+test("a page's type is set when it is added or updated, cleared with null, and anything else is refused", () => {
+  const r = run(empty(), [{ op: "add_diagram", ref: "$m", title: "Parts", type: "map" }, { op: "update_diagram", id: "d1", type: "flow" }]);
+  assert.deepEqual(r.project.diagrams.map((d) => d.type), ["flow", "map"]);
+  const cleared = run(r.project, [{ op: "update_diagram", id: "d1", type: null }, { op: "update_diagram", id: "d2", title: "The parts" }]);
+  assert.deepEqual(cleared.project.diagrams.map((d) => [d.title, d.type]), [["Purchase Order", undefined], ["The parts", "map"]]);
+  assert.ok(!("type" in cleared.project.diagrams[0]), "cleared means absent, as in an older file");
+  assert.match(failed(empty(), [{ op: "update_diagram", id: "d1", type: "tree" }]).message, /type/);
+});
+
 test("the caller's project is never modified, even by a successful batch", () => {
   const { project } = procurement();
   const before = structuredClone(project);
@@ -209,4 +218,34 @@ test("bad input is refused with the op and the reason", () => {
   assert.match(failed(project, [{ op: "update_node", id: "n5", lable: "x" }]).message, /lable/);
   assert.match(failed(project, [{ op: "remove_edge", id: "n5" }]).message, /edge n5 does not exist/);
   assert.equal(failed(project, Array(201).fill({ op: "remove_edge", id: "e8" })).code, "INVALID");
+});
+
+test("a boundary block takes its label from the block it stands for, keeps it after a rename, and goes when that block goes", () => {
+  const p = procurement().project;
+  // Budget Validation (d2) is opened from "Validate budget" (n6) on d1, where Start (n5) leads into it.
+  const r = run(p, [{ op: "add_node", ref: "$in", diagram: "d2", kind: "boundary", of: "n5" }, { op: "add_edge", from: "$in", to: "n14" }]);
+  const b = r.refs.$in;
+  assert.equal(nodeOf(r.project, b).label, "Start");
+  const renamed = run(r.project, [{ op: "update_node", id: "n5", label: "Order placed" }], { d1: r.project.diagrams[0].version });
+  assert.equal(nodeOf(renamed.project, b).label, "Order placed", "a rename on the page above reaches the boundary block, as a side effect needing no version");
+  assert.ok(renamed.diagrams.some((c) => c.id === "d2" && c.updated.includes(b)));
+  const gone = run(renamed.project, [{ op: "remove_node", id: "n5" }], { d1: renamed.project.diagrams[0].version });
+  assert.equal(gone.project.diagrams.find((d) => d.id === "d2")!.nodes.some((n) => n.id === b), false);
+  assert.equal(gone.project.diagrams.find((d) => d.id === "d2")!.edges.length, 0, "its arrows go with it");
+  assert.match(gone.warnings.join("\n"), new RegExp(`${b} in d2 stood for n5, which is gone, so it was removed with its arrows`));
+});
+
+test("only a boundary block may leave out its label, and none changes kind to or from boundary", () => {
+  const p = procurement().project;
+  assert.match(failed(p, [{ op: "add_node", diagram: "d1", kind: "process" }]).message, /label is required/);
+  assert.match(failed(p, [{ op: "add_node", diagram: "d2", kind: "boundary" }]).message, /a boundary block needs of/);
+  assert.match(failed(p, [{ op: "update_node", id: "n14", kind: "boundary" }]).message, /cannot change kind to or from boundary/);
+});
+
+test("a review is recorded only by the workspace itself, never by a batch from outside", () => {
+  const p = procurement().project;
+  const review = { fingerprint: "x", walkthrough: "y" };
+  assert.match(failed(p, [{ op: "set_review", id: "d2", review }]).message, /ops\[0\]\.op: Invalid discriminator/);
+  const r = applyBatch(p, { expected: { d2: 2 }, ops: [{ op: "set_review", id: "d2", review }] }, true);
+  assert.ok(r.ok && r.project.diagrams.find((d) => d.id === "d2")!.review?.walkthrough === "y");
 });
