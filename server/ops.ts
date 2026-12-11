@@ -30,6 +30,9 @@ const content = {
   link: clearable(id).describe("The block's internal diagram (process and decision blocks only). Many blocks may link one diagram. null unlinks."),
   group: clearable(id).describe("The group node, in the same diagram, that contains this node. null takes it out."),
   refs: clearable(z.array(id)).describe("See-also links to other diagrams or nodes. A removed target is dropped from here."),
+  by: clearable(id).describe(
+    "A step on a flow (start, process or decision blocks only): the part that performs it, a process block on a map page, such as the part this page opens or another part when that one does the step (\"Find defects\" by Gemini client). null clears it. Removing the part clears it.",
+  ),
   x: coord.optional().describe("Position in px. Leave positions to the layout: setting one marks the diagram as hand-placed."),
   y: coord.optional(),
   w: size.optional().describe("Width of a group in px."),
@@ -235,6 +238,7 @@ export function applyBatch(project: ProjectFile, input: unknown, internal = fals
     if (op.of !== undefined) setOpt(n, "of", op.of && resolve(op.of));
     if (op.link !== undefined) setOpt(n, "link", op.link && resolve(op.link));
     if (op.refs !== undefined) setOpt(n, "refs", op.refs && [...new Set(op.refs.map(resolve))]);
+    if (op.by !== undefined) setOpt(n, "by", op.by && resolve(op.by));
     for (const key of ["x", "y", "w", "h"] as const) {
       const v = op[key];
       if (v === undefined) continue;
@@ -242,17 +246,26 @@ export function applyBatch(project: ProjectFile, input: unknown, internal = fals
       d.layout = "manual"; // placed on purpose: layout must not move it again
     }
   };
-  /** Weak references never block a removal: they are dropped, and the caller is told. */
+  /**
+   * References never block a removal: a see-also (refs) or a step's performer (by) to a removed item is dropped, and
+   * the caller is told. A step that loses its performer changes what its page says, so that page is a draft again.
+   */
   const stripRefs = (gone: Set<Id>) => {
     for (const before of draft.diagrams) {
-      if (!before.nodes.some((n) => n.refs?.some((r) => gone.has(r)))) continue;
+      if (!before.nodes.some((n) => n.refs?.some((r) => gone.has(r)) || (n.by !== undefined && gone.has(n.by)))) continue;
       const d = edit(before.id, false); // a side effect of the caller's op: no version needed
       for (const n of d.nodes) {
         const lost = n.refs?.filter((r) => gone.has(r)) ?? [];
-        if (!lost.length) continue;
-        setOpt(n, "refs", n.refs!.filter((r) => !gone.has(r)));
-        mark(d.id, "updated", n.id);
-        warnings.push(`${n.id} in ${d.id} no longer refers to ${lost.join(", ")}`);
+        if (lost.length) {
+          setOpt(n, "refs", n.refs!.filter((r) => !gone.has(r)));
+          mark(d.id, "updated", n.id);
+          warnings.push(`${n.id} in ${d.id} no longer refers to ${lost.join(", ")}`);
+        }
+        if (n.by !== undefined && gone.has(n.by)) {
+          warnings.push(`${n.id} "${n.label}" in ${d.id} was performed by ${n.by}, which is gone: it no longer says which part performs it`);
+          delete n.by;
+          mark(d.id, "updated", n.id);
+        }
       }
     }
   };

@@ -13,17 +13,23 @@ export interface BoxData extends Record<string, unknown> {
   tb: boolean; // top to bottom: edges enter at the top and leave at the bottom
   flash: boolean; // just changed by someone else
   link?: { title: string; shared: number; cycle: boolean }; // its internal diagram
+  by?: string; // the part performing this step, where it is not the part this page opens
   drill: () => void;
 }
 export type BoxNode = FlowNode<BoxData, "box">;
 export type FrameNode = FlowNode<{ node: Node; flash: boolean }, "frame">;
 
 export function Box({ data }: NodeProps<BoxNode>) {
-  const { node, lines, tb, flash, link, drill } = data;
+  const { node, lines, tb, flash, link, by, drill } = data;
   const tip = link && `Open the steps inside this block: ${link.title}${link.shared > 1 ? ` (shared by ${link.shared} blocks)` : ""}${link.cycle ? " (a page already on the path above)" : ""}`;
   return (
     <div className={`box ${node.kind}${link ? " linked" : ""}${flash ? " flash" : ""}`} title={node.description}>
       <Handle type="target" position={tb ? Position.Top : Position.Left} />
+      {by && (
+        <div className="doer" title={`Done by ${by}`}>
+          {by}
+        </div>
+      )}
       <div className="label">
         {lines.map((l, i) => (
           <div className="line" key={i}>{l}</div>

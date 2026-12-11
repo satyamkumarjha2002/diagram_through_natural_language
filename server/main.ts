@@ -21,7 +21,7 @@ const SECURITY = { "content-security-policy": "default-src 'self'; frame-ancesto
 const USER = "user"; // the change log's name for edits made through the REST API (the UI)
 const CreateBody = z.strictObject({ name: z.string(), direction: direction.optional() });
 const UndoBody = z.strictObject({ seq: z.number().int().positive(), redo: z.boolean().optional() });
-const PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Diagram workspace</title><link rel="stylesheet" href="/app.css"></head><body><div id="root"></div><script type="module" src="/app.js"></script></body></html>`;
+const PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="light dark"><title>Diagram workspace</title><link rel="stylesheet" href="/app.css"></head><body><div id="root"></div><script type="module" src="/app.js"></script></body></html>`;
 const ASSET_TYPES: Record<string, string> = { "/app.js": "text/javascript; charset=utf-8", "/app.css": "text/css; charset=utf-8" };
 
 /** The page's code, bundled in memory (plan §5.1): no build step, nothing written, and no URL maps to a file path. */

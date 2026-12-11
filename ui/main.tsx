@@ -11,7 +11,7 @@ import { Background, Controls, MarkerType, MiniMap, Panel as Corner, ReactFlow, 
 import type { OnBeforeDelete, Viewport } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import "./app.css";
-import { fullId, nodeSize, PLACEABLE, reviewState, search, usedIn, viewHash } from "../shared/model.ts";
+import { fullId, nodeSize, pagePart, PLACEABLE, reviewState, search, usedIn, viewHash } from "../shared/model.ts";
 import type { Diagram, Id, Node, ProjectFile } from "../shared/model.ts";
 import { boxes, isLater, opening, READABLE } from "../shared/read.ts";
 import type { Box as Rect } from "../shared/read.ts";
@@ -21,6 +21,7 @@ import { Box, Frame, Routed } from "./nodes.tsx";
 import type { BoxNode, FrameNode, RouteEdge } from "./nodes.tsx";
 import { Panel } from "./panel.tsx";
 import { CopyId, Reader } from "./reader.tsx";
+import { PALETTE, setTheme, useTheme } from "./theme.ts";
 
 type FlowNode = BoxNode | FrameNode;
 const nodeTypes = { box: Box, frame: Frame };
@@ -42,8 +43,6 @@ function Status({ d }: { d: Diagram }) {
 
 const NEW_LABEL: Record<string, string> = { start: "Start", end: "End", process: "New step", decision: "Decide?", note: "Note", group: "Group" };
 const WHO: Record<string, string> = { agent: "Agent", disk: "Disk", user: "You" };
-// Arrow colours; app.css draws the lines in the same ones. ACCENT is the one colour of the selection.
-const [INK, ACCENT, LATER] = ["#475569", "#2563eb", "#7c3aed"];
 const arrow = (color: string) => ({ type: MarkerType.ArrowClosed, width: 28, height: 28, markerUnits: "userSpaceOnUse", color });
 const narrowScreen = matchMedia("(max-width: 760px)");
 
@@ -99,6 +98,7 @@ function changedNodes(a: ProjectFile, b: ProjectFile): Set<Id> {
 const typing = () => ["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName ?? "");
 
 function App() {
+  const theme = useTheme();
   const [hash, setHash] = useState(location.hash);
   const [projects, setProjects] = useState<ProjectInfo[]>();
   const [data, setData] = useState<{ id: string; loaded: Loaded }>();
@@ -434,6 +434,9 @@ function App() {
         <button className="wide-only" onClick={() => (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen())}>
           Full screen
         </button>
+        <button className={`wide-only${theme === "dark" ? " on" : ""}`} aria-pressed={theme === "dark"} onClick={() => setTheme(theme === "dark" ? "light" : "dark")} title="Dark theme: kept in this browser">
+          Dark
+        </button>
       </header>
       {open && edit && (
         <div className="tools">
@@ -538,6 +541,8 @@ interface CanvasProps {
 
 function Canvas({ project, p, d, at, crumbs, routes, flash, focus, panel, edit, narrow, act, dragging, clearFocus, setPanel, setEdit }: CanvasProps) {
   const flow = useReactFlow<FlowNode, RouteEdge>();
+  const theme = useTheme();
+  const colors = PALETTE[theme]; // arrowheads, dots and the map; app.css draws the rest
   const frame = useRef<HTMLDivElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const [saved] = useState(() => views.get(at)); // what was on screen the last time this address was open
@@ -554,6 +559,9 @@ function Canvas({ project, p, d, at, crumbs, routes, flash, focus, panel, edit, 
     const tb = d.direction === "TB";
     const place = boxes(d);
     const node = new Map(d.nodes.map((n) => [n.id, n]));
+    // A step names its part on the canvas where ownership changes: where it is not the part this page opens.
+    const own = pagePart(p, d.id)?.id;
+    const labelOf = new Map(p.diagrams.flatMap((x) => x.nodes.map((m) => [m.id, m.label] as const)));
     // A group comes before its children: React Flow needs a parent first.
     const nodes = [...d.nodes]
       .sort((a, b) => Number(b.kind === "group") - Number(a.kind === "group"))
@@ -563,7 +571,8 @@ function Canvas({ project, p, d, at, crumbs, routes, flash, focus, panel, edit, 
         if (n.kind === "group") return { ...at, type: "frame", data: { node: n, flash: flash.has(n.id) } };
         const inner = n.link === undefined ? undefined : byId.get(n.link);
         const link = inner && { title: inner.title, shared: usedIn(p, inner.id).length, cycle: onPath.has(inner.id) };
-        return { ...at, type: "box", data: { node: n, lines, tb, flash: flash.has(n.id), link, drill: () => act.drill(n.id) } };
+        const by = n.by !== undefined && n.by !== own ? labelOf.get(n.by) : undefined;
+        return { ...at, type: "box", data: { node: n, lines, tb, flash: flash.has(n.id), link, by, drill: () => act.drill(n.id) } };
       });
     const edges = d.edges.map((e): RouteEdge => {
       const [from, to] = [node.get(e.from)!, node.get(e.to)!];
@@ -644,9 +653,9 @@ function Canvas({ project, p, d, at, crumbs, routes, flash, focus, panel, edit, 
     () =>
       edges.map((e) => {
         const [near, later] = [lit?.edges.has(e.id), isLater(e.data?.text)];
-        return { ...e, className: `${later ? "later " : ""}${lit ? (near ? "near" : "far") : ""}`, markerEnd: arrow(near ? ACCENT : later ? LATER : INK), zIndex: near ? 5 : 0 };
+        return { ...e, className: `${later ? "later " : ""}${lit ? (near ? "near" : "far") : ""}`, markerEnd: arrow(near ? colors.accent : later ? colors.later : colors.ink), zIndex: near ? 5 : 0 };
       }),
-    [edges, lit],
+    [edges, lit, colors],
   );
 
   /** Brings a block into view when part of it is outside, at a size that can be read. */
@@ -704,6 +713,7 @@ function Canvas({ project, p, d, at, crumbs, routes, flash, focus, panel, edit, 
       <div className="canvas" ref={frame} onKeyDown={onKey}>
         {size && (
           <ReactFlow
+            colorMode={theme}
             nodes={drawnNodes}
             edges={drawnEdges}
             nodeTypes={nodeTypes}
@@ -734,7 +744,7 @@ function Canvas({ project, p, d, at, crumbs, routes, flash, focus, panel, edit, 
             minZoom={0.1}
             defaultViewport={saved?.viewport ?? opening(d, size.w, size.h)}
           >
-            <Background color="#d5dce6" />
+            <Background color={colors.dots} />
             <Corner position="top-right" className="view">
               <button onClick={() => flow.fitView({ maxZoom: 1.25, duration: 300 })} title="Show the whole diagram; its text may become too small to read">
                 Fit all
@@ -745,7 +755,7 @@ function Canvas({ project, p, d, at, crumbs, routes, flash, focus, panel, edit, 
             </Corner>
             <Controls showFitView={false} showInteractive={false} />
             {/* A map helps on a page larger than the canvas. On a page that opens whole it would only cover blocks. */}
-            {!opening(d, size.w, size.h).whole && <MiniMap pannable zoomable nodeColor="#cbd5e1" ariaLabel="Map of the whole diagram" style={narrow ? { width: 104, height: 72 } : undefined} />}
+            {!opening(d, size.w, size.h).whole && <MiniMap pannable zoomable nodeColor={colors.map} ariaLabel="Map of the whole diagram" style={narrow ? { width: 104, height: 72 } : undefined} />}
           </ReactFlow>
         )}
         {d.nodes.length === 0 && <div className="hint">This page is empty. {edit ? "Add a block with “+ Add block”" : "Choose Edit to add blocks"}, or ask Claude Code to draw it.</div>}

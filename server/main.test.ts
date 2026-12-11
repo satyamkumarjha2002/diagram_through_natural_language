@@ -416,6 +416,84 @@ test("MCP: what a page says is never refused: a rule break, a layer without its 
   }
 });
 
+test("MCP: structure and journeys: a context map, its parts, a journey whose steps name their parts, read both ways", async () => {
+  const client = new Client({ name: "journey-test", version: "1" });
+  await client.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${app.port}/mcp`)));
+  const call = async (name: string, args: Record<string, unknown>) => {
+    const r = (await client.callTool({ name, arguments: args })) as { isError?: boolean; content: { text: string }[]; structuredContent?: Json };
+    return { error: r.isError === true, text: r.content[0].text, data: r.structuredContent };
+  };
+  try {
+    const tools = Object.fromEntries((await client.listTools()).tools.map((t) => [t.name, t]));
+    assert.match(JSON.stringify(tools.edit.inputSchema), /the part that performs it, a process block on a map page/, "edit explains by");
+    assert.match(tools.get_project.description!, /journeys: each flow page a part on a map opens/);
+    assert.match(tools.get_item.description!, /a step with done_by, the part that performs it; a part on a map with performs/);
+    const made = await call("create_project", { name: "Tour Checks" });
+    const id = made.data.id;
+    const add = (ref: string, diagram: string, kind: string, label: string, more = {}) => ({ op: "add_node", ref, diagram, kind, label, description: "Says what it does.", ...more });
+    const drawn = await call("edit", {
+      project: id,
+      expected: made.data.versions,
+      ops: [
+        { op: "update_diagram", id: "d1", type: "map", description: "Who sends tours, and what checks them." },
+        add("$constra", "d1", "process", "Constra"),
+        add("$svc", "d1", "process", "Check service"),
+        { op: "add_edge", from: "$constra", to: "$svc", label: "sends tours to" },
+        { op: "add_diagram", ref: "$parts", title: "Check service", type: "map", description: "Its parts." },
+        { op: "update_node", id: "$svc", link: "$parts" },
+        { op: "add_node", ref: "$bc", diagram: "$parts", kind: "boundary", of: "$constra" },
+        add("$defects", "$parts", "process", "Defect detection"),
+        add("$client", "$parts", "process", "Gemini client"),
+        { op: "add_edge", from: "$bc", to: "$defects", label: "sends tours to" },
+        { op: "add_edge", from: "$defects", to: "$client", label: "asks to find defects" },
+        { op: "add_diagram", ref: "$check", title: "How a defect check runs", type: "flow", description: "From a tour to its defects." },
+        { op: "update_node", id: "$defects", link: "$check" },
+        add("$sent", "$check", "start", "Constra sends a tour", { by: "$constra" }),
+        add("$find", "$check", "process", "Find defects in the photos", { by: "$client" }),
+        add("$post", "$check", "process", "Record the defects"),
+        add("$done", "$check", "end", "Defects recorded"),
+        { op: "add_edge", from: "$sent", to: "$find" },
+        { op: "add_edge", from: "$find", to: "$post" },
+        { op: "add_edge", from: "$post", to: "$done" },
+      ],
+    });
+    assert.equal(drawn.error, false, drawn.text);
+    const r = drawn.data.refs;
+    // The save reply asks for the one step that names no part, and suggests the part the page opens.
+    assert.ok(drawn.data.drafts[r.$check].noticed.some((x: string) => x.includes(`${r.$post} "Record the defects" does not say which part performs it`) && x.includes(`the part this page opens is ${r.$defects} "Defect detection"`)), JSON.stringify(drawn.data.drafts[r.$check]));
+
+    const project = await call("get_project", { project: id });
+    assert.deepEqual(project.data.journeys, [{ diagram: r.$check, title: "How a defect check runs", part: r.$defects, label: "Defect detection" }]);
+
+    const step = await call("get_item", { id: `${id}/${r.$find}` });
+    assert.deepEqual(step.data.done_by, { id: r.$client, label: "Gemini client", page: { id: r.$parts, title: "Check service" } });
+    assert.match(step.text, new RegExp(`performed by ${r.$client} "Gemini client"`));
+    assert.deepEqual(step.data.block.by, { id: r.$client, label: "Gemini client", diagram: r.$parts }, "a node's by is named, like link and of");
+    const part = await call("get_item", { id: `${id}/${r.$client}` });
+    assert.deepEqual(part.data.performs, [{ id: r.$find, label: "Find defects in the photos", page: { id: r.$check, title: "How a defect check runs" } }]);
+
+    const review = await call("review_page", { project: id, diagram: r.$check });
+    const said = Object.fromEntries(review.data.blocks.map((b: Json) => [b.label, b.done_by]));
+    assert.deepEqual(said, {
+      "Constra sends a tour": "Constra (" + r.$constra + ", a part on Tour Checks)",
+      "Find defects in the photos": "Gemini client (" + r.$client + ", a part on Check service)",
+      "Record the defects": undefined,
+      "Defects recorded": undefined,
+    });
+    const map = await call("review_page", { project: id, diagram: r.$parts });
+    assert.deepEqual(map.data.blocks.find((b: Json) => b.label === "Gemini client").performs, [`Find defects in the photos (${r.$find}, on How a defect check runs)`]);
+
+    // Naming the page's own part: the reviewer is told so.
+    const fixed = await call("edit", { project: id, expected: { [r.$check]: drawn.data.versions[r.$check] }, ops: [{ op: "update_node", id: r.$post, by: r.$defects }] });
+    assert.equal(fixed.error, false, fixed.text);
+    assert.deepEqual(fixed.data.drafts[r.$check].noticed, []);
+    const again = await call("review_page", { project: id, diagram: r.$check });
+    assert.equal(again.data.blocks.find((b: Json) => b.label === "Record the defects").done_by, `Defect detection (${r.$defects}, a part on Check service), the part this page opens`);
+  } finally {
+    await client.close();
+  }
+});
+
 test("MCP: an ID alone finds its diagram, block or arrow and survives renames; several diagrams in one call are saved; one project per name; show reaches an open page", async () => {
   const client = new Client({ name: "id-test", version: "1" });
   await client.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${app.port}/mcp`)));

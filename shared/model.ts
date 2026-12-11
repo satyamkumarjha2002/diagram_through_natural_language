@@ -13,6 +13,8 @@ export type Id = string; // "d3" | "n12" | "e7": server-assigned, unique in the 
 export const KINDS = ["start", "end", "process", "decision", "note", "group", "boundary"] as const;
 /** The kinds a person adds from the page; boundary blocks follow from the page above. */
 export const PLACEABLE = KINDS.filter((k) => k !== "boundary");
+/** The blocks that may name the part that performs them (by): a flow's trigger, its steps and its decisions. */
+export const STEPS: ReadonlySet<(typeof KINDS)[number]> = new Set(["start", "process", "decision"]);
 
 // Field schemas, shared with the edit ops so an op accepts exactly what a file may hold.
 export const label = z.string().min(1).max(200);
@@ -76,6 +78,7 @@ const NodeSchema = z.strictObject({
   evidence: evidenceList.optional(),
   unknown: item.optional(), // what the source or the conversation does not show about it
   of: nodeId.optional(), // boundary only: the block on the page above that it stands for
+  by: nodeId.optional(), // a step only: the part that performs it, a process block on a map page
 });
 
 const EdgeSchema = z.strictObject({
@@ -151,7 +154,7 @@ export function parseProject(json: string): Check {
 /** The rules a schema cannot express. Messages name ids: that is what the agent and a person editing the file both see. */
 export function checkInvariants(p: ProjectFile): string[] {
   const out: string[] = [];
-  const diagrams = new Set<Id>();
+  const diagrams = new Map<Id, Diagram["type"]>();
   const nodes = new Map<Id, { diagram: Id; kind: Node["kind"] }>();
   const ids = new Set<Id>();
   let max = 0;
@@ -162,7 +165,7 @@ export function checkInvariants(p: ProjectFile): string[] {
   };
   for (const d of p.diagrams) {
     claim(d.id);
-    diagrams.add(d.id);
+    diagrams.set(d.id, d.type);
     if (d.version > p.seq) out.push(`${d.id}: version ${d.version} is newer than the project seq ${p.seq}`);
     for (const n of d.nodes) {
       claim(n.id);
@@ -188,6 +191,14 @@ export function checkInvariants(p: ProjectFile): string[] {
         else if (nodes.get(n.of)!.kind === "boundary" || nodes.get(n.of)!.kind === "group") out.push(`${at}: of ${n.of} must be an ordinary block, not a ${nodes.get(n.of)!.kind}`);
         if (n.group !== undefined) out.push(`${at}: a boundary block stands outside every group`);
       } else if (n.of !== undefined) out.push(`${at}: only a boundary block has of`);
+      if (n.by !== undefined) {
+        if (!STEPS.has(n.kind)) out.push(`${at}: only start, process and decision blocks have by (the part that performs a step), not a ${n.kind}`);
+        const part = nodes.get(n.by);
+        if (!part) out.push(`${at}: by ${n.by} does not exist`);
+        else if (part.diagram === d.id) out.push(`${at}: by ${n.by} is on the same page: by names a part on a map page`);
+        else if (part.kind !== "process") out.push(`${at}: by ${n.by} is a ${part.kind} block: by names a part, a process block on a map page`);
+        else if (diagrams.get(part.diagram) !== "map") out.push(`${at}: by ${n.by} is on ${part.diagram}, which is not a map: by names a part, a process block on a map page`);
+      }
       if (n.group !== undefined) {
         const g = nodes.get(n.group);
         if (n.kind === "group") out.push(`${at}: groups cannot be nested`);
@@ -216,6 +227,31 @@ export const usedIn = (p: ProjectFile, diagram: Id) =>
   p.diagrams.flatMap((d) =>
     d.nodes.filter((n) => n.link === diagram).map((n) => ({ node: n.id, label: n.label, diagram: d.id })),
   );
+
+// Structure and behaviour, joined: a map's blocks are parts, and each step of a flow names the part that performs it
+// (by). What follows is worked out from the file, never stored.
+
+/** The part a page shows the inside of: the one block opening it, when that block is a part on a map page. */
+export function pagePart(p: ProjectFile, diagram: Id): Node | undefined {
+  const users = usedIn(p, diagram);
+  if (diagram === p.root || users.length !== 1) return undefined;
+  const above = p.diagrams.find((d) => d.id === users[0].diagram)!;
+  return above.type === "map" ? above.nodes.find((n) => n.id === users[0].node) : undefined;
+}
+
+/** The steps a part performs, with the page each is on, in file order. */
+export const performs = (p: ProjectFile, part: Id) =>
+  p.diagrams.flatMap((d) => d.nodes.filter((n) => n.by === part).map((n) => ({ node: n.id, label: n.label, diagram: d.id, title: d.title })));
+
+/** The journeys: flow pages that a part on a map opens, each with that part. */
+export const journeys = (p: ProjectFile) =>
+  p.diagrams.flatMap((d) => {
+    const part = d.type === "flow" ? pagePart(p, d.id) : undefined;
+    return part ? [{ diagram: d.id, title: d.title, part: part.id, label: part.label }] : [];
+  });
+
+/** Whether there is a part for a step to name: a process block on a map page. */
+export const hasParts = (p: ProjectFile) => p.diagrams.some((d) => d.type === "map" && d.nodes.some((n) => n.kind === "process"));
 
 /** Shortest block path from the root to each diagram it reaches (root → []). Unreachable diagrams are absent. */
 export function paths(p: ProjectFile): Map<Id, Id[]> {
@@ -346,6 +382,12 @@ export function locate(p: ProjectFile, id: Id): { diagram: Diagram; node?: Node;
     const edge = diagram.edges.find((e) => e.id === id);
     if (edge) return { diagram, edge };
   }
+}
+
+/** The part that performs a step (its by), and the map page that part is on. */
+export function doer(p: ProjectFile, n: Pick<Node, "by">): { part: Node; page: Diagram } | undefined {
+  const at = n.by === undefined ? undefined : locate(p, n.by);
+  return at?.node && { part: at.node, page: at.diagram };
 }
 
 /** Diagrams the root no longer reaches, or new ones it never reached: they need a block to link them, or removal. */

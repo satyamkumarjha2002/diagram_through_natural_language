@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { openStore } from "./store.ts";
 import type { Store } from "./store.ts";
 import type { Fail } from "./ops.ts";
-import { checkProject, parseProject } from "../shared/model.ts";
+import { checkProject, fingerprint, parseProject, reviewState } from "../shared/model.ts";
 import type { ProjectFile } from "../shared/model.ts";
 
 /** A store over its own temporary folder, deleted when the test ends. */
@@ -84,6 +84,23 @@ test("an edit is written to the file before memory changes; the file equals memo
   const got = await current(store, id);
   assert.deepEqual(got.changes.map((c) => [c.seq, c.actor]), [[1, "test"], [2, "agent"]]);
   assert.deepEqual(got.undo, { seq: 2, actor: "agent", summary: r.summary });
+});
+
+test("a page confirmed after a field was added to a block is still checked when the file is opened again", async (t) => {
+  // The review's fingerprint hashes the page as JSON, so memory must hold the file's key order: a field added to a
+  // block later (by, rules) sits last in the edit's output but in schema order in the file.
+  const { dir, store } = await fresh(t);
+  const { id } = ok(await store.create("PO", "test"));
+  const evidence = [{ file: "stock.py", lines: [1, 9] }];
+  ok(await store.edit(id, { expected: { d1: 1 }, ops: [{ op: "add_node", diagram: "d1", kind: "process", label: "Check stock", evidence }] }, "agent"));
+  ok(await store.edit(id, { expected: { d1: 2 }, ops: [{ op: "update_node", id: "n2", rules: ["Only in stock"] }] }, "agent")); // rules sits before evidence in the file
+  const d = (await current(store, id)).project.diagrams[0];
+  ok(await store.edit(id, { expected: { d1: 3 }, ops: [{ op: "set_review", id: "d1", review: { fingerprint: fingerprint(d), walkthrough: "One step." } }] }, "agent", true));
+  assert.equal(reviewState((await current(store, id)).project.diagrams[0]), "checked");
+  const reopened = await openStore(dir);
+  assert.equal(reviewState(ok(await reopened.get(id)).project.diagrams[0]), "checked");
+  await fileMatches(store, dir, id);
+  assert.equal(JSON.stringify((await current(store, id)).project), JSON.stringify(ok(await reopened.get(id)).project));
 });
 
 test("a failed edit changes neither memory nor the file", async (t) => {

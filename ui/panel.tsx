@@ -3,7 +3,7 @@
 // ui/reader.tsx.
 import { useEffect, useRef, useState } from "react";
 import type { ChangeEvent, KeyboardEvent } from "react";
-import { paths, usedIn } from "../shared/model.ts";
+import { paths, STEPS, usedIn } from "../shared/model.ts";
 import type { Diagram, Edge, Id, Node, ProjectFile } from "../shared/model.ts";
 
 export interface PanelProps {
@@ -97,6 +97,8 @@ export function Panel({ p, d, node, edge, edit, open, drill }: PanelProps) {
     const groups = d.nodes.filter((n) => n.kind === "group" && n.id !== node.id);
     const users = node.link ? usedIn(p, node.link).length : 0;
     const expandable = node.kind === "process" || node.kind === "decision";
+    // The parts a step can name as its performer: the process blocks of map pages.
+    const parts = p.diagrams.filter((x) => x.type === "map").flatMap((x) => x.nodes.filter((n) => n.kind === "process").map((n) => ({ id: n.id, label: n.label, title: x.title })));
     return (
       <>
         <h3>
@@ -148,6 +150,19 @@ export function Panel({ p, d, node, edge, edit, open, drill }: PanelProps) {
               </div>
             )}
           </div>
+        )}
+        {STEPS.has(node.kind) && d.type === "flow" && parts.length > 0 && (
+          <label>
+            Done by
+            <select value={node.by ?? ""} onChange={(e) => set({ by: e.target.value || null })} title="The part that performs this step: a block on a map page">
+              <option value="">(not said)</option>
+              {parts.map((x) => (
+                <option key={x.id} value={x.id}>
+                  {x.label} (in {x.title})
+                </option>
+              ))}
+            </select>
+          </label>
         )}
         {node.kind !== "group" && (
           <>

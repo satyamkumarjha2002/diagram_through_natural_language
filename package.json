@@ -7,7 +7,7 @@
   },
   "scripts": {
     "start": "node server/main.ts",
-    "test": "node --test \"shared/*.test.ts\" \"server/*.test.ts\"",
+    "test": "node --test \"shared/*.test.ts\" \"server/*.test.ts\" \"ui/*.test.ts\"",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

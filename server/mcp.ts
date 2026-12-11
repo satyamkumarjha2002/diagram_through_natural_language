@@ -3,7 +3,7 @@
 // says: the assistant verifies its own pages, and the automatic checks (rules.ts, evidence.ts) reach it as hints. Conventions follow GOD's Viveka server (D:\Viveka\src\api\mcp.ts).
 import { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
-import { direction, fingerprint, fullId, label, locate, nodeSize, outline, parseFullId, paths, reviewState, search, usedIn, viewHash } from "../shared/model.ts";
+import { direction, doer, fingerprint, fullId, journeys, label, locate, nodeSize, outline, pagePart, parseFullId, paths, performs, reviewState, search, usedIn, viewHash } from "../shared/model.ts";
 import type { Diagram, Evidence, Id, Node, ProjectFile } from "../shared/model.ts";
 import { around, sentence } from "../shared/read.ts";
 import { openSource, parseCitations, verify } from "./evidence.ts";
@@ -88,12 +88,13 @@ async function view(p: ProjectFile, d: Diagram, withLayout: boolean) {
     ...(review && { walkthrough: review.walkthrough }),
     path: pather(p)(d.id),
     used_in: usedIn(p, d.id),
-    nodes: nodes.map(({ x, y, w, h, link, refs, of, ...n }) => ({
+    nodes: nodes.map(({ x, y, w, h, link, refs, of, by, ...n }) => ({
       ...n,
       ...(withLayout && { x, y, w: nodeSize({ ...n, w, h }).w, h: nodeSize({ ...n, w, h }).h }),
       ...(link && { link: { id: link, title: names.get(link)!.title, used_in: usedIn(p, link).length } }),
       ...(refs && { refs: refs.map((r) => names.get(r)!) }),
       ...(of && { of: names.get(of)! }),
+      ...(by && { by: names.get(by)! }),
     })),
     edges,
     ...(withLayout && { lint: lint(d) }),
@@ -238,6 +239,7 @@ export function mcpServer(store: Store, origin: string, tell: (shown: Shown) => 
       description:
         "Start here. The project's diagrams as an outline from the root, its overview: a block with an internal diagram leads to it " +
         "(a diagram shown earlier is marked see, a link back to an ancestor cycle). Also the diagrams the root does not reach (detached), " +
+        "journeys: each flow page a part on a map opens, with that part, " +
         "the latest changes by you, the user or another agent (since the app started), what undo and redo would reverse next, " +
         "view: the address that shows the project in the browser, and guide: how to work here, one level at a time. Read guide " +
         "before you draw or change anything.",
@@ -251,7 +253,7 @@ export function mcpServer(store: Store, origin: string, tell: (shown: Shown) => 
       const o = outline(p);
       const away = o.detached.length ? `; ${o.detached.length} not reached from the root` : "";
       return reply(
-        { id, name: p.name, description: p.description, root: p.root, seq: p.seq, outline: o.root, detached: o.detached, changes: r.changes, undo: r.undo, redo: r.redo, view: page(id, p, p.root), guide: GUIDE },
+        { id, name: p.name, description: p.description, root: p.root, seq: p.seq, outline: o.root, detached: o.detached, journeys: journeys(p), changes: r.changes, undo: r.undo, redo: r.redo, view: page(id, p, p.root), guide: GUIDE },
         `Project "${p.name}" (${id}) at change ${p.seq}: ${p.diagrams.length} diagram(s)${away}.`,
       );
     }),
@@ -286,7 +288,8 @@ export function mcpServer(store: Store, origin: string, tell: (shown: Shown) => 
       description:
         "The one diagram, block or arrow with this ID, as the Copy button in the page gives it (constra-ai/e45). Use it when the user " +
         "pastes an ID and asks about that item: the ID alone is enough, no project or diagram is needed. A block comes with its page, " +
-        "its arrows and the diagram it opens, if any; an arrow with both of its ends in full and reads_as, how the page words it; " +
+        "its arrows and the diagram it opens, if any; a step with done_by, the part that performs it; a part on a map with performs, " +
+        "the steps it performs on every journey; an arrow with both of its ends in full and reads_as, how the page words it; " +
         "a diagram as get_diagram gives it. An ID stays the same when the item or the project is renamed.",
       inputSchema: Item,
       annotations: READ,
@@ -308,7 +311,13 @@ export function mcpServer(store: Store, origin: string, tell: (shown: Shown) => 
         const inside = node.link ? `it opens ${node.link}` : "it has no diagram inside yet";
         // What a page opened from this block must show as boundary blocks (the layer contract in rules.ts).
         const opens = node.kind === "process" || node.kind === "decision" ? { opens_with: opensWith(p, d, node) } : {};
-        return reply({ ...about, kind: "block", diagram: on, block: block(node.id), arrows, ...opens }, `Block ${node.id} "${node.label}" (${node.kind}) on "${d.title}" (${d.id}) of ${p.name}; ${inside}.`);
+        // Structure and behaviour: who performs a step, and which steps a part performs.
+        const by = doer(p, node);
+        const done = by && { done_by: { id: by.part.id, label: by.part.label, page: { id: by.page.id, title: by.page.title } } };
+        const steps = d.type === "map" && node.kind === "process" ? performs(p, node.id) : [];
+        const does = steps.length ? { performs: steps.map((s) => ({ id: s.node, label: s.label, page: { id: s.diagram, title: s.title } })) } : {};
+        const who = by ? `; performed by ${by.part.id} "${by.part.label}"` : steps.length ? `; performs ${steps.length} step(s)` : "";
+        return reply({ ...about, kind: "block", diagram: on, block: block(node.id), arrows, ...opens, ...done, ...does }, `Block ${node.id} "${node.label}" (${node.kind}) on "${d.title}" (${d.id}) of ${p.name}; ${inside}${who}.`);
       }
       if (edge) {
         const [from, to] = [block(edge.from), block(edge.to)];
@@ -448,12 +457,25 @@ export function mcpServer(store: Store, origin: string, tell: (shown: Shown) => 
         const shown = await Promise.all([...own, ...text].map((e) => src.show(e)));
         return { code: shown, ...(text.length && { cited_as_text: "meta.source, not checked on save: move it into evidence" }) };
       };
+      /** Who performs a step, as the reviewer checks it against the code. */
+      const said = (n: Node) => {
+        const by = doer(p, n)!;
+        const own = pagePart(p, d.id);
+        return `${by.part.label} (${by.part.id}, a part on ${by.page.title})${own?.id === by.part.id ? ", the part this page opens" : ""}`;
+      };
+      /** The steps a part performs, on the journeys that name it. */
+      const performed = (part: Id) => {
+        const steps = performs(p, part);
+        return steps.length ? { performs: steps.map((s) => `${s.label} (${s.node}, on ${s.title})`) } : {};
+      };
       const blocks = [];
       for (const n of blocksOf(d)) {
         const { incoming, outgoing } = around(d, n.id);
         blocks.push({
           id: n.id, kind: n.kind, label: n.label, description: n.description, rules: n.rules, inputs: n.inputs, outputs: n.outputs, unknown: n.unknown,
           ...(n.link && { opens: n.link }),
+          ...(n.by && { done_by: said(n) }),
+          ...(d.type === "map" && n.kind === "process" && performed(n.id)),
           comes_from: incoming.map((l) => l.node.label),
           leads_to: outgoing.map((l) => sentence(d, l.edge)),
           ...(await code(n.id, n)),

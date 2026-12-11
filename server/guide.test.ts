@@ -71,7 +71,8 @@ test("a deliberately dense reference page is told what the reader will see", asy
 });
 
 test("the guide names only fields and ops that exist, and stays short enough to send with every project read", () => {
-  assert.ok(GUIDE.length < 4500, `the guide is ${GUIDE.length} characters`);
+  // Raised from 4500 when the guide gained structure and journeys (the context map, a journey per part, by on each step).
+  assert.ok(GUIDE.length < 5200, `the guide is ${GUIDE.length} characters`);
   const ok = applyBatch(empty(), {
     expected: { d1: 1 },
     ops: [
@@ -83,10 +84,13 @@ test("the guide names only fields and ops that exist, and stays short enough to 
   });
   assert.ok(ok.ok, ok.ok ? "" : ok.message);
   for (const word of ["add_diagram", "update_node link", "get_diagram", "list_projects", "create_project", "search", "get_item", "show", 'type "map"', "inputs and outputs", "rules", "refs",
-    "update_project with source", "evidence", "unknown", 'kind "boundary"', "opens_with", "review_page", "confirm_page", "reference: true"])
+    "update_project with source", "evidence", "unknown", 'kind "boundary"', "opens_with", "review_page", "confirm_page", "reference: true", "by", "done_by", "performs"])
     assert.ok(GUIDE.includes(word), word);
   // The working order the user asked for: one overview, then one level per request, each page verified by the
   // assistant itself before the user gets it, and understanding checked in chat.
+  // Structure and behaviour: the root is the context, parts open to journeys, every step names its part, order never turns a map into a flow.
+  for (const rule of [/the context: type "map", the system as one block, the people who use it and the outside systems/, /a part that does a job opens to its journey/, /every step and decision gets by, the part that performs it/, /Never turn a map into a flow to show order/, /never the root/])
+    assert.match(GUIDE, rule);
   for (const rule of [/Draw only the root diagram.*then stop/s, /One level deeper, only when asked/, /already has a link, show that diagram and draw nothing/, /Its page must be verified and confirmed first/, /Verify before you show/, /The workspace refuses nothing about what a page says: you are the check/, /answer in chat and change no diagram/])
     assert.match(GUIDE, rule);
 });

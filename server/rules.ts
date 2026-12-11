@@ -5,7 +5,7 @@
 //  - gaps: what a page still lacks (a description, a citation).
 //  - findings: what may be wrong and only a reader can tell (a description that names a block no arrow reaches).
 // Every item has a stable key.
-import { usedIn } from "../shared/model.ts";
+import { hasParts, pagePart, usedIn } from "../shared/model.ts";
 import type { Diagram, Id, Node, ProjectFile } from "../shared/model.ts";
 
 export interface Problem { key: string; page: Id; message: string }
@@ -37,6 +37,9 @@ export function pageProblems(d: Diagram): Problem[] {
     for (const n of blocks)
       if (n.kind === "start" || n.kind === "end" || n.kind === "decision")
         add(`map-kind:${n.id}`, `${name(n)} is a ${n.kind} block on a map: a map shows parts and what they do to each other, not a journey. Make it a process block (a caller outside the system is a part too: "Caller (outside this repo)"), or draw the journey on a flow page`);
+    for (const n of blocks)
+      if (n.by !== undefined)
+        add(`map-by:${n.id}`, `${name(n)} names a part that performs it (by), but on a map a block is a part, not a step: remove by, or draw the step on a flow page`);
     for (const e of d.edges)
       if (!e.label) add(`map-label:${e.id}`, `${e.id} (${byId.get(e.from)?.label} → ${byId.get(e.to)?.label}) has no label: on a map an arrow says what its source does to its target ("writes results to")`);
   }
@@ -80,7 +83,9 @@ const real = (p: ProjectFile, id: Id): Id => {
 /**
  * Each layer explains the block it opens. For a page opened from exactly one block (a shared page or a link back up
  * the path is a reference, not a refinement): every arrow into or out of that block on the page above appears inside
- * as an arrow from or to a boundary block, and nothing connects inside that the page above does not show.
+ * as an arrow from or to a boundary block, or from or to a step that neighbour performs (by), and nothing connects
+ * inside that the page above does not show. When the block is a part on a map, a step performed by another part needs
+ * that part to be one of its neighbours there: a journey uses only the relationships its map shows.
  */
 export function layerProblems(p: ProjectFile): Problem[] {
   const out: Problem[] = [];
@@ -96,15 +101,22 @@ export function layerProblems(p: ProjectFile): Problem[] {
       const into = neighbours(above.edges.filter((e) => e.to === b.id).map((e) => e.from));
       const outOf = neighbours(above.edges.filter((e) => e.from === b.id).map((e) => e.to));
       const bounds = d.nodes.filter((n) => n.kind === "boundary");
+      const done = d.nodes.filter((n) => n.by !== undefined); // steps that name the part performing them
       const from = (n: Node) => d.edges.some((e) => e.from === n.id);
       const to = (n: Node) => d.edges.some((e) => e.to === n.id);
+      // A neighbour shows on this page as its boundary block, or as a step it performs.
+      const shown = (x: Id, way: (n: Node) => boolean) => bounds.some((n) => n.of === x && way(n)) || done.some((n) => n.by === x && way(n));
       const opened = `${d.id} opens ${b.id} "${b.label}" (on ${above.id})`;
       for (const x of into)
-        if (!bounds.some((n) => n.of === x && from(n)))
-          add(`layer-in:${d.id}:${x}`, `${opened}, where "${labelOf.get(x)}" leads into it: add a boundary block of ${x} on ${d.id}, with an arrow from it to the step that receives what comes in`);
+        if (!shown(x, from))
+          add(`layer-in:${d.id}:${x}`, `${opened}, where "${labelOf.get(x)}" leads into it: add a boundary block of ${x} on ${d.id}, with an arrow from it to the step that receives what comes in (or a step ${x} performs, by, leading into the page)`);
       for (const y of outOf)
-        if (!bounds.some((n) => n.of === y && to(n)))
-          add(`layer-out:${d.id}:${y}`, `${opened}, which leads to "${labelOf.get(y)}": add a boundary block of ${y} on ${d.id}, with an arrow to it from the step that hands over`);
+        if (!shown(y, to))
+          add(`layer-out:${d.id}:${y}`, `${opened}, which leads to "${labelOf.get(y)}": add a boundary block of ${y} on ${d.id}, with an arrow to it from the step that hands over (or a step ${y} performs, by, that the page leads to)`);
+      if (above.type === "map")
+        for (const n of done)
+          if (n.by !== b.id && !into.includes(n.by!) && !outOf.includes(n.by!))
+            add(`layer-by:${d.id}:${n.id}`, `on ${d.id}, ${name(n)} is performed by "${labelOf.get(n.by!)}" (${n.by}), but on ${above.id} ${b.id} "${b.label}" has no arrow to or from it: add that relationship on ${above.id} too, in the same edit, or name the part that does perform the step`);
       for (const n of bounds) {
         if (from(n) && !into.includes(n.of!))
           add(`layer-extra-in:${d.id}:${n.of}`, `on ${d.id}, "${n.label}" (${n.id}) leads into the page, but on ${above.id} nothing leads from "${n.label}" into ${b.id} "${b.label}": add that arrow on ${above.id} too, in the same edit, or remove it here`);
@@ -115,8 +127,20 @@ export function layerProblems(p: ProjectFile): Problem[] {
   return out;
 }
 
-/** Every problem in the project: each page's own, and each layer against the block it opens. */
-export const allProblems = (p: ProjectFile): Problem[] => [...p.diagrams.flatMap(pageProblems), ...layerProblems(p)];
+/**
+ * The root is the page everyone opens first: the context. A dense root, or a flow in a project whose parts are drawn
+ * on maps, buries the overview under detail that belongs a level down.
+ */
+export function rootProblems(p: ProjectFile): Problem[] {
+  const d = p.diagrams.find((x) => x.id === p.root)!;
+  const add = (key: string, why: string) => ({ key, page: d.id, message: `${d.id} is the root, the page every reader opens first, and ${why}: make it the context (type "map": the system as one block, who uses it, the outside systems it talks to); open the system block for its parts, and a part for its journey` });
+  if (d.reference) return [add(`root-dense:${d.id}`, "it is marked reference, a dense page")];
+  if (d.type === "flow" && hasParts(p)) return [add(`root-flow:${d.id}`, "it is a flow while the parts are drawn on maps: a journey belongs inside the part that runs it")];
+  return [];
+}
+
+/** Every problem in the project: each page's own, each layer against the block it opens, and the root's. */
+export const allProblems = (p: ProjectFile): Problem[] => [...p.diagrams.flatMap(pageProblems), ...layerProblems(p), ...rootProblems(p)];
 
 /** The problems that make `d` unreliable: its own, and its match with the block it opens. */
 export const problemsOf = (p: ProjectFile, d: Diagram): Problem[] => allProblems(p).filter((x) => x.page === d.id);
@@ -126,8 +150,13 @@ export function gaps(p: ProjectFile, d: Diagram): Problem[] {
   const out: Problem[] = [];
   const add = (key: string, message: string) => out.push({ key, page: d.id, message });
   if (!d.description) add(`purpose:${d.id}`, `${d.id} has no description: give the page its one question, or one sentence of purpose`);
+  // Once the project draws its parts on maps, every step of a journey says which of them performs it.
+  const parts = d.type === "flow" && hasParts(p);
+  const own = parts ? pagePart(p, d.id) : undefined;
   for (const n of blocksOf(d)) {
     if (!n.description) add(`describe:${n.id}`, `${name(n)} has no description: say in ordinary words what it does and why`);
+    if (parts && (n.kind === "process" || n.kind === "decision") && n.by === undefined)
+      add(`by:${n.id}`, `${name(n)} does not say which part performs it: give by, a process block on a map page (${own ? `the part this page opens is ${own.id} "${own.label}"` : "a part from the project's maps"})`);
     if (p.source && !n.evidence && !n.unknown)
       add(`evidence:${n.id}`, `${name(n)} cites no code: give evidence (file, lines, symbol), or unknown saying what the code does not show`);
   }

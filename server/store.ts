@@ -122,7 +122,9 @@ export async function openStore(dir: string, onChange: (project: string, change:
       return fail("UNAVAILABLE", `could not write ${path} (${code}), so nothing was saved. If another program has the file open, close it and retry.`);
     }
     const st = await stat(path).catch(() => undefined); // if this fails, the next request re-reads and finds the same bytes
-    Object.assign(entry, { project: next, text, mtime: st?.mtimeMs, size: st?.size });
+    // Memory holds what the file holds, key order too: a review's fingerprint hashes the page as JSON, so a page
+    // confirmed in memory must still be checked when the file is read again.
+    Object.assign(entry, { project: v.project, text, mtime: st?.mtimeMs, size: st?.size });
   }
 
   /** A flushed temp file in the same folder, renamed over the file: readers see the old file or the new one, never half. */

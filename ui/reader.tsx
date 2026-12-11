@@ -3,7 +3,7 @@
 // is left out instead of shown as an empty field.
 import { useRef, useState } from "react";
 import type { ReactNode, RefObject } from "react";
-import { fullId, paths, reviewState, usedIn } from "../shared/model.ts";
+import { doer, fullId, journeys, paths, performs, reviewState, usedIn } from "../shared/model.ts";
 import type { Diagram, Edge, Evidence, Id, Node, ProjectFile } from "../shared/model.ts";
 import { around, caption, headings, isLater, sentence } from "../shared/read.ts";
 import type { Link } from "../shared/read.ts";
@@ -272,6 +272,9 @@ export function Reader({ project, p, d, nodes, edges, above, heading, select, op
       const block = page?.nodes.find((m) => m.id === id);
       return page ? [{ id, page, block }] : [];
     });
+    // Structure and behaviour: the part that performs this step, or the steps this part performs on the journeys.
+    const by = doer(p, n);
+    const steps = d.type === "map" && n.kind === "process" ? performs(p, n.id) : [];
     return shell(
       what(d, n),
       n.label,
@@ -283,6 +286,11 @@ export function Reader({ project, p, d, nodes, edges, above, heading, select, op
         )}
         <Text text={n.description} />
         <Doubts d={d} id={n.id} unknown={n.unknown} />
+        {by && (
+          <Section title="Done by">
+            <Dest cap={`A part, on ${by.page.title}`} name={by.part.label} does="Show the part" onClick={() => open(by.page.id, by.part.id)} />
+          </Section>
+        )}
         {child && (
           <button className="dest primary" onClick={() => drill(n.id)}>
             <span className="name">
@@ -301,6 +309,13 @@ export function Reader({ project, p, d, nodes, edges, above, heading, select, op
           <Section title="Contains">
             {members.map((m) => (
               <Dest key={m.id} cap={what(d, m)} name={m.label} does="Go to" onClick={() => select({ node: m.id })} />
+            ))}
+          </Section>
+        )}
+        {steps.length > 0 && (
+          <Section title="Steps it performs">
+            {steps.map((s) => (
+              <Dest key={s.node} cap={`In ${s.title}`} name={s.label} does={s.diagram === d.id ? "Go to" : "Open page"} onClick={() => open(s.diagram, s.node)} />
             ))}
           </Section>
         )}
@@ -352,6 +367,8 @@ export function Reader({ project, p, d, nodes, edges, above, heading, select, op
   const parents = usedIn(p, d.id);
   const reached = paths(p);
   const loose = root ? p.diagrams.filter((x) => !reached.has(x.id)) : [];
+  // At the entrance: what can happen in this system, each journey a click away, wherever its part sits.
+  const ways = root ? journeys(p) : [];
   const begin = starts.length > 0 && (
     <Section title={starts.length > 1 ? "Starting points" : "Starts with"}>
       {starts.map((n) => (
@@ -373,6 +390,13 @@ export function Reader({ project, p, d, nodes, edges, above, heading, select, op
       <Text text={d.description} />
       <p className="how">{HOW[d.type ?? "unsaid"]}</p>
       <Checked d={d} label={label} select={select} />
+      {ways.length > 0 && (
+        <Section title="Journeys: what happens, step by step">
+          {ways.map((j) => (
+            <Dest key={j.diagram} cap={`Run by ${j.label}`} name={j.title} does="Open page" onClick={() => open(j.diagram)} />
+          ))}
+        </Section>
+      )}
       {root ? deeper : begin}
       {root ? begin : deeper}
       {parents.length > 0 && (

@@ -43,9 +43,10 @@ next:
 
 | You say | What happens |
 |---|---|
-| "Draw how this codebase works", or "I want to design a clinic booking service: …" | One project with one overview: a few key components and their main connections. Nothing deeper. |
+| "Draw how this codebase works", or "I want to design a clinic booking service: …" | One project with one overview, the context: the system as one block, the people who use it and the outside systems it talks to. Nothing deeper. |
 | "Open Auth Gate" | One small diagram inside that block: its immediate steps and outcomes, between dashed "outside" blocks for the parts it comes from and hands over to. If the block already has a diagram, the page opens that one and nothing is drawn. |
 | "Open Check the access token" (a step on that page) | The next level, in the same way, at any depth. |
+| "In what order does a defect check run?" | Claude Code names the journeys (below) and opens the one you asked about, if it is not drawn yet. The overview stays a map. |
 | "Here's what I understood: …" | An answer in the chat and no change to a diagram. For an existing system it is checked against the source code; for a new design, Claude Code helps you work through the decision. |
 | "constra-ai/e45 What does this arrow send?" | Claude Code finds that exact arrow from its ID alone. |
 
@@ -72,10 +73,11 @@ arrow: checked, or unsure and why. Only then does it tell you about the page, in
 
 **The app's own checks are hints.** After each edit, and in `review_page`, Claude Code is told what the app noticed:
 a broken page rule (a flow without a trigger, a step that leads nowhere, a decision that is not a question or has an
-unlabelled answer, a map holding steps, more than 8 blocks), an inside page that does not show its block's
-neighbours from the page above as dashed **outside** blocks, a citation whose lines are not in the file or do not
-contain the symbol, and doubts such as a description that names a block no arrow joins. These are usually real
-problems, but the app saves the edit anyway and Claude Code decides.
+unlabelled answer, a map holding steps, more than 8 blocks, an overview marked dense), an inside page that does not
+show its block's neighbours from the page above as dashed **outside** blocks, a citation whose lines are not in the
+file or do not contain the symbol, once the project has a map of parts an overview drawn as a flow or a step that
+does not say which part performs it, and doubts such as a description that names a block no arrow joins. These are
+usually real problems, but the app saves the edit anyway and Claude Code decides.
 
 The page shows where this stands beside its title: **Checked by Claude**, **Draft**, or **Changed since checked**
 (after anyone changes what the page says; moving blocks or opening one does not count). The panel shows Claude's
@@ -103,7 +105,8 @@ The page opens in **reading mode**: nothing you click, follow or open changes a 
 
 | To | Do |
 |---|---|
-| Learn what a page is about | Read its title and the sentence beside it. With nothing selected, the panel on the right describes the page and lists where it starts and which blocks have steps inside. |
+| Learn what a page is about | Read its title and the sentence beside it. With nothing selected, the panel on the right describes the page and lists where it starts and which blocks have steps inside; on the overview, also the **Journeys**. |
+| See which part performs a step | The small tag above the step, or **Done by** in the panel; **Show the part** opens the map that holds it. A step done by the part the page opens has no tag. |
 | Learn what a block does | Click it. The panel says what it does, where it comes from and what happens next; click one of those to follow the flow. The block's own arrows are highlighted and the rest dimmed. |
 | See names from the code, rules and sources | **Technical details** in the panel (closed until you open it): the code each block or arrow cites, and **See also**. |
 | Learn what a dashed **outside** block is | It stands for a part on the page above, where this block's work comes from or goes to. Click it, then **Open the page above**. |
@@ -115,6 +118,7 @@ The page opens in **reading mode**: nothing you click, follow or open changes a 
 | Find a block or page | Ctrl+K |
 | See the whole page | **Fit all** (its text may become too small to read); **Reset view** returns to where the page opens. |
 | Use the keyboard | Tab moves through the blocks, Enter opens the explanation, Esc returns to the block. |
+| Read in a dark theme | **Dark** in the top bar. The choice is kept in this browser; until you make one, the page follows your system's light or dark setting. |
 | Change a diagram | **Edit**. Then drag blocks, drag from a block's dot to connect, Delete to remove, **+ Add block**, and the fields in the panel. A field saves when you leave it; Esc cancels. **Done editing** returns to reading. |
 | Undo, redo | While editing: Ctrl+Z, Ctrl+Shift+Z or Ctrl+Y, or **Undo** and **Redo**. The tooltip says what will be undone, and by whom. |
 | Tidy the layout | While editing: **Arrange**, or **Flow** to turn it. |
@@ -130,6 +134,30 @@ discards your positions.
 Removing a block never deletes its internal diagram. If the first page no longer reaches that diagram through any
 block, the page says so, and the first page's panel lists it under "Pages the overview does not reach". Undo brings
 the link back.
+
+### Structure and journeys
+
+A project answers two questions, on two kinds of page: **what are the parts** (maps) and **what happens, in
+order** (journeys, which are flows). The two meet in one field: each step of a journey says which part performs it.
+
+- **The overview is the context** (a map): the system as one block, the people who use it, the outside systems it
+  talks to. Open the system block for **a map of its parts**, the shared plumbing too (a queue, a client, a log).
+- **A part that does a job opens to its journey**: from its trigger to its outcomes. Each step and decision names
+  the part that performs it (`by`): usually the part the page opens, or another part when that one does the step,
+  for example "Find defects", performed by the Gemini client.
+- From a step, **Done by** takes you to its part on the map. From a part, **Steps it performs** lists every step it
+  takes part in, on every journey. On the overview, **Journeys** lists each journey and the part that runs it.
+- An outside block is still how a page shows its neighbours; on a journey, a step performed by that neighbour counts
+  too.
+
+Asked "in what order?", Claude Code opens a journey and does not turn a map into a flow. While editing, a step's
+**Done by** list sets or clears its part. Removing a part clears `by` on the steps it performed, and the edit says
+so.
+
+A newcomer, even a child, can then learn a system the way you learn a town. First the map: who lives there and where
+the roads go ("people ask Aisha questions; Aisha asks Gemini"). Then one trip, step by step ("a tour arrives, it is
+queued, Gemini looks at the photos, the result is logged"). At every step the question "who does this?" has an
+answer that takes you back to the map. Ask Claude Code the next question in the chat, and it opens one more level.
 
 ### Pages that say what their arrows mean
 
@@ -154,7 +182,7 @@ for example a step with two unlabelled ways out. Advice refuses nothing: the cha
 - To remove a project, delete its file, also while the app runs. A page that shows it goes back to the project
   list the next time it talks to the app (switch to its window, or reload it).
 - A file written before pages had a type opens unchanged, as drafts. A file that uses a newer field (`type`,
-  `source`, `evidence`, `unknown`, `reference`, `review`, or an outside block) cannot be read by a copy of the app
+  `source`, `evidence`, `unknown`, `reference`, `review`, `by`, or an outside block) cannot be read by a copy of the app
   from before that field existed: it lists the file as not valid and leaves it alone.
 - Only the diagrams are saved. The undo history and the change log live in memory and start empty after a restart.
 - **Backup:** copy `data/<project>.json` somewhere. **Restore:** copy it back, even while the app runs; the page
@@ -208,4 +236,4 @@ how a connection is worded), `server/ops.ts` the edit operations, `server/store.
 working rules Claude Code is given and the advice, `server/rules.ts` the page and layer checks and the doubts a
 review shows (hints, never refusals), `server/evidence.ts` the check of a citation against the source,
 `server/mcp.ts` the eleven tools Claude Code sees, `server/main.ts` the web server, and `ui/` the page (`ui/reader.tsx` the reading panel, `ui/panel.tsx` the
-editor).
+editor, `ui/theme.ts` the light and dark themes, whose colours are in `ui/app.css`).
